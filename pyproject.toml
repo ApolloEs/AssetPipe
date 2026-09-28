@@ -1,0 +1,20 @@
+[project]
+name = "asset-pipeline"
+version = "0.1.0"
+description = "Text prompt to contract-verified 3D asset"
+readme = "README.md"
+authors = [
+    { name = "ApolloEs", email = "Espinoza.Ap@outlook.com" }
+]
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+assetpipe = "assetpipe:main"
+
+[build-system]
+requires = ["uv_build>=0.12.19,<0.13.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "assetpipe"
