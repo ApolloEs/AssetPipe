@@ -1,0 +1,27 @@
+# Local infrastructure. Only postgres for now, web and worker added once the dockerfile exists.
+
+name: assetpipe
+
+services:
+  postgres:
+    image: postgres:18
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PW:?set POSTGRES_PW in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    ports:
+      - "${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      # Postgres 18+ images keep data under /var/lib/postgresql/<major>/
+      # Older versions show one level higher
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      # $$ passes a literal $ throguh so the container's own env is used
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:

@@ -7,7 +7,11 @@ authors = [
     { name = "ApolloEs", email = "Espinoza.Ap@outlook.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "alembic>=1.20.0",
+    "psycopg[binary]>=3.3.6",
+    "sqlalchemy>=2",
+]
 
 [project.scripts]
 assetpipe = "assetpipe:main"
