@@ -1,0 +1,121 @@
+"""Fixtures for integration tests against a real Postgres.
+
+Tests never touch the development database. They use `<dbname>_test` on the
+same server, created on first run and migrated to head once per session.
+Every table is emptied before each test.
+
+Run with the dev .env so DATABASE_URL is set:
+
+    uv run --env-file .env pytest tests/integration
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from uuid import UUID
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Engine, create_engine, make_url, text
+from sqlalchemy.engine import URL
+
+from assetpipe.config import PROJECT_ROOT, get_settings
+from assetpipe.db.engine import make_engine
+
+# Children before parents, though TRUNCATE ... CASCADE does not strictly need it.
+TABLES = (
+    "kit_manifests",
+    "assets",
+    "cost_events",
+    "validation_results",
+    "gate_decisions",
+    "tasks",
+    "part_jobs",
+    "jobs",
+    "workers",
+)
+
+
+def _create_database_if_missing(server_url: URL, name: str) -> None:
+    # CREATE DATABASE cannot run inside a transaction, hence AUTOCOMMIT.
+    engine = create_engine(server_url, isolation_level="AUTOCOMMIT")
+    try:
+        with engine.connect() as conn:
+            exists = conn.execute(
+                text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": name}
+            ).scalar()
+            if not exists:
+                conn.execute(text(f'CREATE DATABASE "{name}"'))
+    finally:
+        engine.dispose()
+
+
+def _migrate_to_head(url: str) -> None:
+    # migrations/env.py reads DATABASE_URL through get_settings(), so point
+    # both at the test database while alembic runs, then restore them.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("DATABASE_URL", url)
+        get_settings.cache_clear()
+        command.upgrade(Config(str(PROJECT_ROOT / "alembic.ini")), "head")
+    get_settings.cache_clear()
+
+
+@pytest.fixture(scope="session")
+def test_db_url() -> str:
+    raw = os.environ.get("DATABASE_URL")
+    if not raw:
+        pytest.skip("DATABASE_URL is not set; run with `uv run --env-file .env pytest`")
+
+    server_url = make_url(raw)
+    test_url = server_url.set(database=f"{server_url.database}_test")
+    _create_database_if_missing(server_url, test_url.database)
+
+    rendered = test_url.render_as_string(hide_password=False)
+    _migrate_to_head(rendered)
+    return rendered
+
+
+@pytest.fixture(scope="session")
+def engine(test_db_url: str) -> Iterator[Engine]:
+    eng = make_engine(test_db_url, application_name="pytest")
+    yield eng
+    eng.dispose()
+
+
+@pytest.fixture(autouse=True)
+def clean_tables(engine: Engine) -> None:
+    with engine.begin() as conn:
+        conn.execute(text(f"TRUNCATE {', '.join(TABLES)} CASCADE"))
+
+
+@pytest.fixture
+def job_id(engine: Engine) -> UUID:
+    with engine.begin() as conn:
+        return conn.execute(
+            text(
+                """
+                INSERT INTO jobs (idempotency_key, prompt, profile,
+                                  declared_size_meters, provider, seed, requested_mode)
+                VALUES (gen_random_uuid()::text, 'a wooden crate', 'prop',
+                        0.6, 'fixture', 42, 'single')
+                RETURNING id
+                """
+            )
+        ).scalar_one()
+
+
+@pytest.fixture
+def part_job_id(engine: Engine, job_id: UUID) -> UUID:
+    with engine.begin() as conn:
+        return conn.execute(
+            text(
+                """
+                INSERT INTO part_jobs (job_id, name, source_image_path)
+                VALUES (:job_id, 'whole', 'fixtures/images/crate.png')
+                RETURNING id
+                """
+            ),
+            {"job_id": job_id},
+        ).scalar_one()
