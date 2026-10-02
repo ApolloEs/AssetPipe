@@ -1,3 +1,13 @@
+"""Lease heartbeat: keeps a claimed task's lease alive while its stage runs
+
+A LeaseKeeper renews the lease from a background thread on its own pooled connection
+so a renewal commits even while the stage's own transaction is open. It is advisory
+that the database fence in queue/tasks.py is the authority and a lost lease is rejected
+no matter what this thead thinks.
+The keeper's job is to make the worker Notice and stop early
+
+"""
+
 from __future__ import annotations
 
 import logging
