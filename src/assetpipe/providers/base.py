@@ -1,0 +1,67 @@
+"""The provider interface: prompt -> concept images -> raw mesh
+
+Every generation backend implements Provider. No stage after mesh generation
+may depend on which provider produced an asset. Adding a provider must never
+require changing a downstream stage
+
+Providers own generation only, never normalisation or conventions
+They write every file into the `out_dir` they are given, which is always the 
+calling stage's per-attempt workdir, so no provider can escape the delete-on-abort rule
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+
+class ProviderError(Exception):
+    """Generation failed. The worker records it and the task is retried"""
+
+class ProviderUnavailable(ProviderError):
+    """The backend is unreachable or not running, eg no GPU worker is up"""
+
+@dataclass(frozen=True)
+class ConceptImage:
+    path: Path
+    seed: int # this candidates own seed, so a chosen image can be reproduced
+
+@dataclass(frozen=True)
+class MeshParams:
+    seed: int
+    # A hint only, the normalise stage enforces the real budget either way
+    target_triangles: int | None = None
+
+@dataclass(frozen=True)
+class RawMesh:
+    path: Path # a GLB file inside out_dir
+    gpu_seconds: float = 0.0 # Recorded as a cost event
+
+@dataclass(frozen=True)
+class ProviderCapabilities:
+    text_conditioning: bool
+    pbr_output: bool
+    poly_target: bool
+    multi_view_input: bool
+    max_concepts: int
+
+@dataclass(frozen=True)
+class HealthStatus:
+    ok: bool
+    detail: str = ""
+
+class Provider(Protocol):
+    """What every generation backend must provide. Structural: no inheritance"""
+    name: str           # Stored in jobs.provider
+    model_version: str  # Stored in jobs.provider_model_version (provenance, group F)
+
+    def generate_concepts(
+        self, prompt: str, n: int, seed: int, out_dir: Path
+    ) -> list[ConceptImage]: ...
+
+    def generate_mesh(self, image: Path, params: MeshParams, out_dir: Path) -> RawMesh: ...
+
+    def capabilities(self) -> ProviderCapabilities: ...
+
+    def health(self) -> HealthStatus: ...
