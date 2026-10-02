@@ -1,0 +1,152 @@
+"""The worker loop: claim a task->run its stage under a lease->report the outcome
+
+worker side. While a stage runs, a LeaseKeeper renews the lease.
+If the lease is lost, the stage is stopped (run_subprocess kills its tool and raises Aborted)
+the attempt's workdir is deleted nothing is written and the worker goes back to polling
+
+The worker knows no stage by name: `stages` maps stage names to functions and is passed in 
+so tests can run it with fakes.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import socket
+import threading
+import time
+from collections.abc import Mapping
+from datetime import timedelta
+from pathlib import Path
+
+from sqlalchemy import Engine
+
+from assetpipe.config import Settings
+from assetpipe.queue.heartbeat import LeaseKeeper
+from assetpipe.queue.sweeper import start_sweeper
+from assetpipe.queue.tasks import Lease, LeaseLost, claim, complete, fail, register_worker, stop_worker
+from assetpipe.worker.stage import Aborted, Stage, StageContext
+
+log = logging.getLogger(__name__)
+
+def attempt_dir(settings: Settings, lease: Lease) -> Path:
+    """This attempt's private directory. tokens never repeat so it is always new"""
+    return settings.storage_dir / "tasks" / str(lease.task_id) / str(lease.token)
+
+def run_once(engine: Engine, settings: Settings, stages: Mapping[str, Stage]) -> bool:
+    """Claim and run at most one task. Return false if there was nothing to claim"""
+    lease_for = timedelta(seconds=settings.lease_seconds)
+
+    claimed_at = time.monotonic() # before the claim is sent (see LeaseKeeper)
+    with engine.begin() as conn:
+        lease = claim(conn, settings.worker_id, lease_for)
+    if lease is None:
+        return False
+
+    workdir = attempt_dir(settings, lease)
+    workdir.mkdir(parents=True, exist_ok=True)
+
+    with LeaseKeeper(
+        engine,
+        lease,
+        claimed_at=claimed_at,
+        lease_for=lease_for,
+        interval=timedelta(seconds=settings.heartbeat_seconds),
+    ) as keeper:
+        ctx = StageContext(
+            lease=lease,
+            workdir=workdir,
+            engine=engine,
+            settings=settings,
+            should_abort=keeper.should_abort,
+        )
+        try:
+            stage = stages.get(lease.stage)
+            if stage is None:
+                raise LookupError(f"no handler for this stage {lease.stage!r}")
+            outcome = stage(ctx)
+            ctx.check() 
+            with engine.begin() as conn:
+                complete(conn, lease, outcome)
+
+        except (Aborted, LeaseLost) as exc:
+            _discard(workdir)
+            log.warning(
+                "abandoned task %s (token %d): %s",
+                lease.task_id, lease.token, keeper.reason or exc,
+            )
+            return True
+
+        except Exception as exc:
+            _discard(workdir)
+            if keeper.should_abort():
+                # The lease is gone
+                log.warning("task %s failed its lease: %s", lease.task_id, exc)
+            else:
+                _record_failure(engine, lease, exc)
+            return True
+
+        except BaseException:
+            # Ctrl+C mid-stage. clean up our files and let the lease expire
+            # The sweeper requeues the task, exactly as after a crash
+            _discard(workdir)
+            raise
+
+    log.info("task %s (%s) completed", lease.task_id, lease.stage)
+    return True
+
+def run_forever(
+        engine: Engine,
+        settings: Settings,
+        stages: Mapping[str, Stage],
+        *,
+        stop: threading.Event | None = None,
+        idle_sleep: float = 1.0,
+) -> None:
+    """Poll for tasks until `stop` is set (graceful) or Ctrl+C (immediate)"""
+    stop = stop or threading.Event()
+
+    with engine.begin() as conn:
+        register_worker(conn, settings.worker_id, socket.gethostname(), os.getpid())
+    sweeper = start_sweeper(engine, timedelta(seconds=settings.sweep_seconds))
+    log.info("worker %s started", settings.worker_id)
+
+    try:
+        while not stop.is_set():
+            try:
+                worked = run_once(engine, settings, stages)
+            except Exception:
+                # e.g. the database is down. never let one bad pass end the worker
+                log.exception("worker loop error, backing off...")
+                worked = False
+            if not worked:
+                stop.wait(idle_sleep)
+    finally:
+        sweeper.shutdown(wait=False)
+        try:
+            with engine.begin() as conn:
+                stop_worker(conn, settings.worker_id)
+        except Exception:
+            log.exception("could not mark worker %s stopped", settings.worker_id)
+        log.info("worker %s stopped", settings.worker_id)
+
+def _discard(workdir: Path) -> None:
+    """Delete an attempts files. retries because on windows a just killed tool can keep a file open for a moment after it exists"""
+    for _ in range(20):
+        shutil.rmtree(workdir, ignore_errors=True)
+        if not workdir.exists():
+            return
+        time.sleep(0.1)
+    # Harmless (no other attempt uses this directory) but never silent
+    log.warning("could not fully delete %s", workdir)
+
+def _record_failure(engine: Engine, lease: Lease, exc: Exception) -> None:
+    error = f"{type(exc).__name__}: {exc}"
+    try:
+        with engine.begin() as conn:
+            fail(conn, lease, error)
+    except LeaseLost:
+        log.warning("task %s failed after losing its lease, not recorded", lease.task_id)
+        return
+    log.error("task %s attempt %d failed: %s", lease.task_id, lease.attempt, error)
