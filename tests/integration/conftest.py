@@ -20,6 +20,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.engine import URL
+from sqlalchemy.exc import OperationalError
 
 from assetpipe.config import PROJECT_ROOT, get_settings
 from assetpipe.db.engine import make_engine
@@ -40,9 +41,19 @@ TABLES = (
 
 def _create_database_if_missing(server_url: URL, name: str) -> None:
     # CREATE DATABASE cannot run inside a transaction, hence AUTOCOMMIT.
-    engine = create_engine(server_url, isolation_level="AUTOCOMMIT")
+    # A short connect timeout: without one, a stopped database hangs the run.
+    probe_url = server_url.update_query_dict({"connect_timeout": "3"})
+    engine = create_engine(probe_url, isolation_level="AUTOCOMMIT")
     try:
-        with engine.connect() as conn:
+        try:
+            conn = engine.connect()
+        except OperationalError as exc:
+            pytest.fail(
+                f"Postgres is not reachable at {server_url.host}:{server_url.port}. "
+                f"Is Docker running? Start it with `docker compose up -d`.\n{exc.orig}",
+                pytrace=False,
+            )
+        with conn:
             exists = conn.execute(
                 text("SELECT 1 FROM pg_database WHERE datname = :name"), {"name": name}
             ).scalar()
