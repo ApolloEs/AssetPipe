@@ -117,6 +117,21 @@ def test_failure_rate_one_always_fails_and_zero_never_does(fixtures: Path, tmp_p
         never.generate_concepts("x", 1, seed=i, out_dir=tmp_path)
 
 
+def test_max_concepts_is_the_number_of_distinct_images(fixtures: Path, tmp_path: Path) -> None:
+    provider = LocalFixtureProvider(fixtures)
+    limit = provider.capabilities().max_concepts
+    assert limit == len(NAMES)
+    concepts = provider.generate_concepts("x", limit, seed=3, out_dir=tmp_path)
+    assert len({c.path.read_bytes() for c in concepts}) == limit
+
+
+def test_no_assets_is_reported_as_missing_data_not_a_bad_argument(tmp_path: Path) -> None:
+    empty = LocalFixtureProvider(tmp_path / "nothing-here")
+    assert empty.capabilities().max_concepts == 0
+    with pytest.raises(ProviderError, match="no fixture assets"):
+        empty.generate_concepts("x", 0, seed=1, out_dir=tmp_path)
+
+
 @pytest.mark.parametrize("kwargs", [{"latency": -1.0}, {"failure_rate": 1.5}])
 def test_invalid_settings_are_rejected(fixtures: Path, kwargs: dict) -> None:
     with pytest.raises(ValueError):

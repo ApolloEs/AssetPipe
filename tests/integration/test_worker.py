@@ -132,6 +132,10 @@ def test_lost_lease_kills_the_tool_deletes_files_and_writes_nothing(
             {"id": task_id},
         )
         assert sweep(conn) == 1
+        conn.execute(  # skip the post-sweep backoff
+            text("UPDATE tasks SET run_after = clock_timestamp() WHERE id = :id"),
+            {"id": task_id},
+        )
     with engine.begin() as conn:
         lease_b = claim(conn, WORKER_B, timedelta(seconds=30))
     assert lease_b is not None and lease_b.token == lease_a_token + 1

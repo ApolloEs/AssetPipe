@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, Row, text
 
 
 class LeaseLost(Exception):
@@ -38,6 +38,21 @@ class Outcome:
     next_tasks: Sequence[NewTask] = ()
 
 
+@dataclass(frozen=True)
+class DeadTask:
+    """A task that just ran out of attempts. Its owner must be marked failed."""
+    task_id: UUID
+    stage: str
+    job_id: UUID
+    part_job_id: UUID | None
+    last_error: str
+
+
+# Called with the tasks that just died, inside the transaction that killed them.
+# The queue knows nothing about jobs, so the caller decides what "failed" means.
+OnDead = Callable[[Connection, Sequence[DeadTask]], None]
+
+
 # The lease is still held by whoever has this token. Constant SQL only
 # All values are bound parameters
 _HELD = """
@@ -56,13 +71,16 @@ _REQUEUE_OR_DEAD = """
     finished_at = CASE WHEN attempts >= max_attempts THEN clock_timestamp() END
 """
 
+# Retry delay after a failed or expired attempt: 10s, 20s, 40s, ... capped at
+# 10 minutes. In SQL so that fail() and sweep() share one definition; sweep()
+# updates many rows at once, each with its own attempt count.
+_BACKOFF = "LEAST(10 * power(2, attempts - 1), 600) * interval '1 second'"
+
+_RETURNING = "RETURNING id, stage, job_id, part_job_id, status, last_error"
+
 
 def _lease_params(lease: Lease) -> dict[str, object]:
     return {"task_id": lease.task_id, "token": lease.token}
-
-def _backoff(attempt: int) -> timedelta:
-    """10s, 20s, 40s, ... capped at 10 minutes"""
-    return timedelta(seconds=min(10 * 2 ** (attempt-1), 600))
 
 
 
@@ -198,43 +216,75 @@ def complete(conn: Connection, lease: Lease, outcome: Outcome) -> None:
     for task in outcome.next_tasks:
         enqueue(conn, task)
 
-def fail(conn: Connection, lease: Lease, error: str) -> None:
-    """Record a failed attempt, retry later or mark dead when out of attempts"""
-    result = conn.execute(
+def _dead_tasks(rows: Sequence[Row]) -> list[DeadTask]:
+    return [
+        DeadTask(
+            task_id=row.id,
+            stage=row.stage,
+            job_id=row.job_id,
+            part_job_id=row.part_job_id,
+            last_error=row.last_error,
+        )
+        for row in rows
+        if row.status == "dead"
+    ]
+
+
+def fail(
+    conn: Connection, lease: Lease, error: str, *, on_dead: OnDead | None = None
+) -> None:
+    """Record a failed attempt, retry later or mark dead when out of attempts
+
+    If this was the last attempt, on_dead runs in this same transaction, so the
+    task can never end up dead while its owner still looks alive.
+    """
+    row = conn.execute(
         text(
             f"""
             UPDATE tasks SET
                 {_REQUEUE_OR_DEAD},
-                run_after = clock_timestamp() + :backoff,
+                run_after = clock_timestamp() + {_BACKOFF},
                 last_error = :error,
                 {_RELEASE}
             WHERE {_HELD}
+            {_RETURNING}
             """
         ),
-        {**_lease_params(lease), "backoff": _backoff(lease.attempt), "error": error},
-    )
-    if result.rowcount != 1:
+        {**_lease_params(lease), "error": error},
+    ).one_or_none()
+    if row is None:
         raise LeaseLost(f"task {lease.task_id} token {lease.token}")
 
-def sweep(conn: Connection) -> int:
+    dead = _dead_tasks([row])
+    if dead and on_dead is not None:
+        on_dead(conn, dead)
+
+def sweep(conn: Connection, *, on_dead: OnDead | None = None) -> int:
     """Return expired leases to the queue (or mark them dead), returns the count
-    
+
+    Requeued tasks back off like failed ones: a task that kills its worker must
+    not be handed straight to the next worker.
     The token is not changed here, a stale worker is already fenced out by status != 'leased'
     and the next claim increments the token anyway
     """
-    result = conn.execute(
+    rows = conn.execute(
         text(
             f"""
             UPDATE tasks SET
                 {_REQUEUE_OR_DEAD},
-                run_after = clock_timestamp(),
+                run_after = clock_timestamp() + {_BACKOFF},
                 last_error = 'lease expired',
                 {_RELEASE}
             WHERE status = 'leased' AND lease_expires_at <= clock_timestamp()
+            {_RETURNING}
             """
         )
-    )
-    return result.rowcount
+    ).all()
+
+    dead = _dead_tasks(rows)
+    if dead and on_dead is not None:
+        on_dead(conn, dead)
+    return len(rows)
 
 
 

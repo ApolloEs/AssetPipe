@@ -16,19 +16,70 @@ import shutil
 import socket
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from pathlib import Path
 
-from sqlalchemy import Engine
+from sqlalchemy import Connection, Engine, text
 
 from assetpipe.config import Settings
 from assetpipe.queue.heartbeat import LeaseKeeper
 from assetpipe.queue.sweeper import start_sweeper
-from assetpipe.queue.tasks import Lease, LeaseLost, claim, complete, fail, register_worker, stop_worker
+from assetpipe.queue.tasks import (
+    DeadTask,
+    Lease,
+    LeaseLost,
+    claim,
+    complete,
+    fail,
+    register_worker,
+    stop_worker,
+)
 from assetpipe.worker.stage import Aborted, Stage, StageContext
 
 log = logging.getLogger(__name__)
+
+
+def mark_owners_failed(conn: Connection, dead: Sequence[DeadTask]) -> None:
+    """A task out of attempts fails whatever it was working for.
+
+    Runs inside the transaction that marked the tasks dead, so a task can never
+    be dead while its job or part still looks alive. The status guards make it
+    a no-op for owners already finished, killed or failed.
+    """
+    for task in dead:
+        if task.part_job_id is None:
+            # Only the concept stage runs at job level, and only for a QUEUED job.
+            conn.execute(
+                text("UPDATE jobs SET status = 'FAILED' WHERE id = :id AND status = 'QUEUED'"),
+                {"id": task.job_id},
+            )
+            continue
+
+        conn.execute(
+            text(
+                """
+                UPDATE part_jobs SET status = 'FAILED'
+                WHERE id = :id AND status IN ('GENERATING', 'ASSET_REVIEW', 'PROCESSING')
+                """
+            ),
+            {"id": task.part_job_id},
+        )
+        # The job fails once none of its parts can still succeed. In single
+        # mode that is as soon as its one part fails.
+        conn.execute(
+            text(
+                """
+                UPDATE jobs SET status = 'FAILED'
+                WHERE id = :id AND status = 'IN_PROGRESS'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM part_jobs
+                      WHERE job_id = :id AND status NOT IN ('FAILED', 'REJECTED')
+                  )
+                """
+            ),
+            {"id": task.job_id},
+        )
 
 def attempt_dir(settings: Settings, lease: Lease) -> Path:
     """This attempt's private directory. tokens never repeat so it is always new"""
@@ -109,7 +160,9 @@ def run_forever(
 
     with engine.begin() as conn:
         register_worker(conn, settings.worker_id, socket.gethostname(), os.getpid())
-    sweeper = start_sweeper(engine, timedelta(seconds=settings.sweep_seconds))
+    sweeper = start_sweeper(
+        engine, timedelta(seconds=settings.sweep_seconds), on_dead=mark_owners_failed
+    )
     log.info("worker %s started", settings.worker_id)
 
     try:
@@ -145,7 +198,7 @@ def _record_failure(engine: Engine, lease: Lease, exc: Exception) -> None:
     error = f"{type(exc).__name__}: {exc}"
     try:
         with engine.begin() as conn:
-            fail(conn, lease, error)
+            fail(conn, lease, error, on_dead=mark_owners_failed)
     except LeaseLost:
         log.warning("task %s failed after losing its lease, not recorded", lease.task_id)
         return

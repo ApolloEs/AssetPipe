@@ -78,10 +78,21 @@ def test_concepts_are_stored_and_the_job_waits_for_review(
     assert job.provider_model_version == provider.model_version
 
     candidates = job.concept_paths
-    assert [c["seed"] for c in candidates] == [job.seed + i for i in range(4)]
+    # 3 fixture assets, so 3 candidates: as many as the provider can make distinct.
+    assert [c["seed"] for c in candidates] == [job.seed + i for i in range(3)]
     for candidate in candidates:
         assert not Path(candidate["path"]).is_absolute()  # portable across containers
         assert (settings.storage_dir / candidate["path"]).is_file()
+
+
+def test_candidates_shown_at_the_gate_are_all_different(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, job_id: UUID,
+    concept_task: UUID,
+) -> None:
+    run_concept(engine, settings, {"fixture": provider})
+
+    images = [(settings.storage_dir / c["path"]).read_bytes() for c in job_row(engine, job_id).concept_paths]
+    assert len(set(images)) == len(images)
 
 
 def test_generation_cost_is_recorded(
@@ -96,7 +107,7 @@ def test_generation_cost_is_recorded(
             {"id": job_id},
         ).one()
     assert (cost.task_id, cost.provider, cost.kind, cost.quantity) == (
-        concept_task, "fixture", "image_generation", 4,
+        concept_task, "fixture", "image_generation", 3,
     )
 
 

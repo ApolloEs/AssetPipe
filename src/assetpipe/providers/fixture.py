@@ -64,10 +64,11 @@ class LocalFixtureProvider:
     def generate_concepts(
         self, prompt: str, n: int, seed: int, out_dir: Path
     ) -> list[ConceptImage]:
-        if n < 1:
-            raise ValueError("n must be at least 1")
+        # Assets first: with none, max_concepts is 0 and the real problem is the data.
         if not self._assets:
             raise ProviderError("no fixture assets found")
+        if n < 1:
+            raise ValueError("n must be at least 1")
         self._simulate("concept generation")
 
         order = self._candidate_order(prompt, seed)
@@ -102,7 +103,8 @@ class LocalFixtureProvider:
             pbr_output=False,
             poly_target=False,
             multi_view_input=False,
-            max_concepts=8,
+            # One distinct image per asset; more would show duplicates at the gate.
+            max_concepts=len(self._assets),
         )
 
     def health(self) -> HealthStatus:

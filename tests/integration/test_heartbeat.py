@@ -90,6 +90,10 @@ def test_keeper_notices_a_takeover_within_about_one_beat(
                 {"id": task_id},
             )
             assert sweep(conn) == 1
+            conn.execute(  # skip the post-sweep backoff
+                text("UPDATE tasks SET run_after = clock_timestamp() WHERE id = :id"),
+                {"id": task_id},
+            )
         lease_b, _ = claim_with_time(engine, WORKER_B)
         assert lease_b.token == lease_a.token + 1
 

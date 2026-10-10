@@ -14,16 +14,26 @@ from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import Engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from assetpipe.queue.tasks import sweep
+from assetpipe.queue.tasks import DeadTask, OnDead, sweep
 
 
 log = logging.getLogger(__name__)
 
-def run_sweep(engine: Engine) -> int:
-    """Reclaim expired leases once. returns how many tasks were reclaimed"""
+def run_sweep(engine: Engine, on_dead: OnDead | None = None) -> int:
+    """Reclaim expired leases once. returns how many tasks were reclaimed
+
+    on_dead is handed to sweep() and runs in its transaction, for tasks whose
+    expired attempt was their last.
+    """
+    def report_dead(conn, dead: list[DeadTask]) -> None:
+        for task in dead:
+            log.error("task %s (%s) out of attempts after its lease expired", task.task_id, task.stage)
+        if on_dead is not None:
+            on_dead(conn, dead)
+
     try:
         with engine.begin() as conn:
-            count = sweep(conn)
+            count = sweep(conn, on_dead=report_dead)
     except SQLAlchemyError:
         # The next run retries. A sweeper must never take its host process down
         log.exception("lease sweep failed")
@@ -34,13 +44,15 @@ def run_sweep(engine: Engine) -> int:
         log.warning("reclaimed %d task(s) with expired leases", count)
     return count
 
-def start_sweeper(engine: Engine, every: timedelta) -> BackgroundScheduler:
+def start_sweeper(
+    engine: Engine, every: timedelta, *, on_dead: OnDead | None = None
+) -> BackgroundScheduler:
     """Sweep immediately, then every `every`. Call .shutdown on the result to stop"""
     scheduler = BackgroundScheduler(daemon=True)
     scheduler.add_job(
         run_sweep,
         "interval",
-        args=[engine],
+        args=[engine, on_dead],
         seconds=every.total_seconds(),
         id="lease-sweeper",
         # Sweep at startup: a restarted worker reclaims its own orphans first

@@ -141,6 +141,7 @@ def test_stale_worker_is_fenced_out_after_takeover(
     expire_lease(engine, task_id)
     with engine.begin() as conn:
         assert sweep(conn) == 1
+    make_runnable(engine, task_id)  # skip the post-sweep backoff
 
     lease_b = claim_one(engine, WORKER_B)
     assert lease_b.task_id == task_id
