@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -22,7 +23,7 @@ from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.engine import URL
 from sqlalchemy.exc import OperationalError
 
-from assetpipe.config import PROJECT_ROOT, get_settings
+from assetpipe.config import PROJECT_ROOT, Settings, get_settings, load_settings
 from assetpipe.db.engine import make_engine
 
 # Children before parents, though TRUNCATE ... CASCADE does not strictly need it.
@@ -99,6 +100,21 @@ def engine(test_db_url: str) -> Iterator[Engine]:
 def clean_tables(engine: Engine) -> None:
     with engine.begin() as conn:
         conn.execute(text(f"TRUNCATE {', '.join(TABLES)} CASCADE"))
+
+
+@pytest.fixture
+def settings(test_db_url: str, tmp_path: Path) -> Settings:
+    """Short real-time leases (3s, beating every 1s), storage in a temp folder."""
+    return load_settings(
+        {
+            "DATABASE_URL": test_db_url,
+            "LEASE_SECONDS": "3",
+            "HEARTBEAT_SECONDS": "1",
+            "SWEEP_SECONDS": "1",
+            "STORAGE_DIR": str(tmp_path / "storage"),
+            "WORKER_ID": "worker-a",
+        }
+    )
 
 
 @pytest.fixture

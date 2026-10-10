@@ -20,7 +20,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy import Connection, Engine, text
 
-from assetpipe.config import Settings, load_settings
+from assetpipe.config import Settings
 from assetpipe.queue.tasks import NewTask, Outcome, claim, enqueue, register_worker, sweep
 from assetpipe.worker.stage import StageContext, run_subprocess
 from assetpipe.worker.worker import run_forever, run_once
@@ -37,20 +37,6 @@ TICKER = (
     "        f.write('.')\n"
     "    time.sleep(0.05)\n"
 )
-
-
-@pytest.fixture
-def settings(test_db_url: str, tmp_path: Path) -> Settings:
-    return load_settings(
-        {
-            "DATABASE_URL": test_db_url,
-            "LEASE_SECONDS": "3",
-            "HEARTBEAT_SECONDS": "1",
-            "SWEEP_SECONDS": "1",
-            "STORAGE_DIR": str(tmp_path / "storage"),
-            "WORKER_ID": WORKER_A,
-        }
-    )
 
 
 @pytest.fixture(autouse=True)
