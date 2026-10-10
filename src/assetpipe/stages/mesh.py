@@ -1,0 +1,102 @@
+"""Mesh stage: the approved concept image -> a raw mesh for the asset gate.
+
+Asks the job's provider for a mesh in the attempt's workdir, measures it
+itself, and returns an Outcome that records it and moves the part to
+ASSET_REVIEW. This is the last time the pipeline talks to a provider:
+everything after the asset gate works on the file, not the generator.
+
+It enqueues nothing: the asset gate creates the normalize task when a human
+accepts.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from pathlib import Path
+
+import trimesh
+from sqlalchemy import Connection, text
+
+from assetpipe.providers.base import MeshParams, Provider, ProviderError
+from assetpipe.queue.tasks import Outcome
+from assetpipe.stages import provider_for
+from assetpipe.worker.stage import Stage, StageContext
+
+
+def count_triangles(path: Path) -> int:
+    """Triangles in a mesh file, as it arrived.
+
+    process=False: trimesh would otherwise merge vertices and drop degenerate
+    faces while loading, and the gate must see the mesh unrepaired.
+    """
+    try:
+        scene = trimesh.load(path, force="scene", process=False)
+    except Exception as exc:  # trimesh raises many types for a bad file
+        raise ProviderError(f"provider returned an unreadable mesh: {exc}") from exc
+
+    triangles = sum(len(geometry.faces) for geometry in scene.dump(concatenate=False))
+    if triangles == 0:
+        raise ProviderError("provider returned a mesh with no faces")
+    return triangles
+
+
+def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
+    """Build the stage. Providers are passed in, keyed by the name jobs.provider holds."""
+
+    def mesh(ctx: StageContext) -> Outcome:
+        with ctx.engine.connect() as conn:
+            part = conn.execute(
+                text(
+                    """
+                    SELECT p.source_image_path, j.provider, j.seed
+                    FROM part_jobs p JOIN jobs j ON j.id = p.job_id
+                    WHERE p.id = :id
+                    """
+                ),
+                {"id": ctx.lease.part_job_id},
+            ).one()
+
+        provider = provider_for(providers, part.provider)
+        raw = provider.generate_mesh(
+            ctx.absolute(part.source_image_path), MeshParams(seed=part.seed), ctx.workdir
+        )
+        ctx.check()
+        triangles = count_triangles(raw.path)
+        ctx.check()  # measuring a large mesh takes a moment
+        raw_path = ctx.relative(raw.path)
+
+        def apply(conn: Connection) -> None:
+            # Only a part still waiting for its mesh moves on. A part rejected
+            # or killed meanwhile stays as it is.
+            conn.execute(
+                text(
+                    """
+                    UPDATE part_jobs SET
+                        raw_mesh_path = :path,
+                        raw_tri_count = :triangles,
+                        status = 'ASSET_REVIEW'
+                    WHERE id = :id AND status = 'GENERATING'
+                    """
+                ),
+                {"path": raw_path, "triangles": triangles, "id": ctx.lease.part_job_id},
+            )
+            # Recorded even at 0: "measured, and free" differs from "never measured".
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO cost_events (job_id, part_job_id, task_id, provider, kind, quantity)
+                    VALUES (:job_id, :part_job_id, :task_id, :provider, 'gpu_seconds', :seconds)
+                    """
+                ),
+                {
+                    "job_id": ctx.lease.job_id,
+                    "part_job_id": ctx.lease.part_job_id,
+                    "task_id": ctx.lease.task_id,
+                    "provider": part.provider,
+                    "seconds": raw.gpu_seconds,
+                },
+            )
+
+        return Outcome(apply=apply)
+
+    return mesh

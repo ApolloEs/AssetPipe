@@ -48,6 +48,18 @@ class StageContext:
         if self.should_abort():
             raise Aborted(f"task {self.lease.task_id} token {self.lease.token}")
 
+    def relative(self, path: Path) -> str:
+        """A file under storage, as it is stored in the database.
+
+        Relative, because the web container mounts the same storage at a
+        different absolute path.
+        """
+        return path.relative_to(self.settings.storage_dir).as_posix()
+
+    def absolute(self, stored: str) -> Path:
+        """The real file for a path stored by relative()."""
+        return self.settings.storage_dir / stored
+
 
 class Stage(Protocol):
     def __call__(self, ctx: StageContext) -> Outcome: ...

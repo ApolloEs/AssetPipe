@@ -1,0 +1,167 @@
+"""The mesh stage, run through the real worker against a real Postgres.
+
+The fixture provider serves a small real GLB built here (fixtures/generated/
+is gitignored, so tests cannot rely on dirty.py having run). It carries a
+degenerate and a duplicate face, so the count can prove it is taken as the
+mesh arrived, unrepaired.
+"""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+from uuid import UUID
+
+import numpy as np
+import pytest
+import trimesh
+from sqlalchemy import Engine, text
+
+from assetpipe.config import Settings
+from assetpipe.providers.base import MeshParams, RawMesh
+from assetpipe.providers.fixture import LocalFixtureProvider
+from assetpipe.queue.tasks import NewTask, enqueue, register_worker
+from assetpipe.stages.mesh import make_mesh_stage
+from assetpipe.worker.worker import run_once
+
+NAME = "crate"
+CHOSEN = "concepts/chosen.png"
+
+
+def damaged_box() -> trimesh.Trimesh:
+    box = trimesh.creation.box(extents=(1.0, 1.0, 1.0))
+    faces = np.vstack([box.faces, box.faces[:1], [[0, 0, 1]]])  # duplicate + degenerate
+    return trimesh.Trimesh(vertices=box.vertices, faces=faces, process=False)
+
+
+@pytest.fixture
+def raw_faces() -> int:
+    return len(damaged_box().faces)  # 12 + 2
+
+
+@pytest.fixture
+def provider(tmp_path: Path) -> LocalFixtureProvider:
+    root = tmp_path / "fixtures"
+    for folder in ("source", "images", "generated"):
+        (root / folder).mkdir(parents=True)
+    (root / "source" / f"{NAME}.glb").write_text("clean original")
+    (root / "images" / f"{NAME}.png").write_text("preview of a crate")
+    (root / "generated" / f"{NAME}.glb").write_bytes(damaged_box().export(file_type="glb"))
+    return LocalFixtureProvider(root)
+
+
+@pytest.fixture(autouse=True)
+def worker(engine: Engine, settings: Settings) -> None:
+    with engine.begin() as conn:
+        register_worker(conn, settings.worker_id, "test-host", 1)
+
+
+@pytest.fixture
+def mesh_task(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, job_id: UUID,
+    part_job_id: UUID,
+) -> UUID:
+    """The state the concept gate leaves: the chosen image in storage, the part pointing at it."""
+    chosen = settings.storage_dir / CHOSEN
+    chosen.parent.mkdir(parents=True)
+    shutil.copyfile(provider._assets[0].image, chosen)
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE part_jobs SET source_image_path = :p WHERE id = :id"),
+            {"p": CHOSEN, "id": part_job_id},
+        )
+        return enqueue(conn, NewTask("mesh", job_id, part_job_id))
+
+
+def run_mesh(engine: Engine, settings: Settings, provider) -> None:
+    assert run_once(engine, settings, {"mesh": make_mesh_stage({"fixture": provider})}) is True
+
+
+def part_row(engine: Engine, part_job_id: UUID):
+    with engine.connect() as conn:
+        return conn.execute(
+            text("SELECT status, raw_mesh_path, raw_tri_count FROM part_jobs WHERE id = :id"),
+            {"id": part_job_id},
+        ).one()
+
+
+def cost_rows(engine: Engine, part_job_id: UUID):
+    with engine.connect() as conn:
+        return conn.execute(
+            text("SELECT task_id, kind, quantity FROM cost_events WHERE part_job_id = :id"),
+            {"id": part_job_id},
+        ).all()
+
+
+def test_raw_mesh_is_measured_as_it_arrived_and_awaits_review(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, part_job_id: UUID,
+    mesh_task: UUID, raw_faces: int,
+) -> None:
+    run_mesh(engine, settings, provider)
+
+    part = part_row(engine, part_job_id)
+    assert part.status == "ASSET_REVIEW"
+    assert part.raw_tri_count == raw_faces  # the degenerate and duplicate faces counted too
+    assert not Path(part.raw_mesh_path).is_absolute()
+    assert (settings.storage_dir / part.raw_mesh_path).is_file()
+
+
+def test_gpu_time_is_recorded_even_when_zero(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, part_job_id: UUID,
+    mesh_task: UUID,
+) -> None:
+    run_mesh(engine, settings, provider)
+
+    [cost] = cost_rows(engine, part_job_id)
+    assert (cost.task_id, cost.kind, cost.quantity) == (mesh_task, "gpu_seconds", 0)
+
+
+def test_a_part_rejected_meanwhile_stays_rejected(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, part_job_id: UUID,
+    mesh_task: UUID,
+) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE part_jobs SET status = 'REJECTED' WHERE id = :id"), {"id": part_job_id}
+        )
+
+    run_mesh(engine, settings, provider)
+
+    part = part_row(engine, part_job_id)
+    assert (part.status, part.raw_mesh_path) == ("REJECTED", None)
+    assert len(cost_rows(engine, part_job_id)) == 1  # the generation still happened
+
+
+def test_nothing_runs_past_the_asset_gate(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, mesh_task: UUID
+) -> None:
+    run_mesh(engine, settings, provider)
+    with engine.connect() as conn:
+        others = conn.execute(text("SELECT count(*) FROM tasks WHERE stage <> 'mesh'")).scalar_one()
+    assert others == 0  # the normalize task is the asset gate's to create
+
+
+class GarbageProvider:
+    """Returns something that is not a mesh at all."""
+
+    name = "fixture"
+    model_version = "garbage-1"
+
+    def generate_mesh(self, image: Path, params: MeshParams, out_dir: Path) -> RawMesh:
+        target = out_dir / "raw.glb"
+        target.write_text("this is not a mesh")
+        return RawMesh(path=target)
+
+
+def test_an_unreadable_mesh_fails_the_attempt(
+    engine: Engine, settings: Settings, part_job_id: UUID, mesh_task: UUID
+) -> None:
+    run_mesh(engine, settings, GarbageProvider())
+
+    with engine.connect() as conn:
+        task = conn.execute(
+            text("SELECT status, last_error FROM tasks WHERE id = :id"), {"id": mesh_task}
+        ).one()
+    assert task.status == "queued"  # retried after backoff
+    assert "unreadable mesh" in task.last_error
+    assert part_row(engine, part_job_id).status == "GENERATING"

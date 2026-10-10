@@ -10,21 +10,15 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from pathlib import Path
 
 from sqlalchemy import Connection, text
 
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import Outcome
+from assetpipe.stages import provider_for
 from assetpipe.worker.stage import Stage, StageContext
 
 CONCEPT_COUNT = 4
-
-
-def storage_relative(path: Path, storage_dir: Path) -> str:
-    """Paths are stored relative to storage_dir: the web container mounts the
-    same storage at a different absolute path."""
-    return path.relative_to(storage_dir).as_posix()
 
 
 def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEPT_COUNT) -> Stage:
@@ -37,16 +31,13 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
                 {"id": ctx.lease.job_id},
             ).one()
 
-        provider = providers.get(job.provider)
-        if provider is None:
-            raise LookupError(f"no provider named {job.provider!r}")
-
+        provider = provider_for(providers, job.provider)
         n = min(count, provider.capabilities().max_concepts)
         images = provider.generate_concepts(job.prompt, n, job.seed, ctx.workdir)
         ctx.check()
 
         candidates = [
-            {"path": storage_relative(image.path, ctx.settings.storage_dir), "seed": image.seed}
+            {"path": ctx.relative(image.path), "seed": image.seed}
             for image in images
         ]
 
