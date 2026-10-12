@@ -16,7 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 
-from flask import Flask, current_app, send_from_directory
+from flask import Flask, current_app, redirect, send_from_directory, url_for
 from sqlalchemy import Engine
 
 from assetpipe.config import Settings, get_settings
@@ -59,9 +59,15 @@ def create_app(
     app.extensions["assetpipe"] = Services(settings, engine, providers)
 
     # Imported here: the blueprints import services() from this module.
-    from assetpipe.web import api
+    from assetpipe.web import api, gates
 
     app.register_blueprint(api.bp)
+    app.register_blueprint(gates.bp)
+
+    @app.get("/")
+    def index():
+        # Until the dashboard exists, the first thing to look at is the first gate.
+        return redirect(url_for("gates.concept_gate"))
 
     @app.get("/files/<path:stored>")
     def files(stored: str):

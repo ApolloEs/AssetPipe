@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Asset gate{% endblock %}
+
+{% block head %}
+<script type="module" src="{{ url_for('static', filename='vendor/model-viewer-4.4.0/model-viewer.min.js') }}"></script>
+{% endblock %}
+
+{% block content %}
+<h1>Asset gate</h1>
+<p class="lead">The raw mesh exactly as the generator returned it: unscaled, unrepaired. Judge the shape, not the conventions; normalize fixes those.</p>
+
+{% for part in parts %}
+<article class="card">
+  <header class="card-head">
+    <h2>{{ part.prompt }}</h2>
+    <p class="meta">
+      <span>{{ part.profile }}</span>
+      <span>{{ part.declared_size_meters }} m declared</span>
+      <span>{{ "{:,}".format(part.raw_tri_count) }} triangles</span>
+      <span class="mono">{{ part.id }}</span>
+    </p>
+  </header>
+
+  <div class="review">
+    <model-viewer src="{{ url_for('files', stored=part.raw_mesh_path) }}"
+                  alt="Raw mesh for {{ part.prompt }}"
+                  camera-controls auto-rotate shadow-intensity="1"></model-viewer>
+    <figure class="concept">
+      <img src="{{ url_for('files', stored=part.selected_concept_path) }}" alt="Approved concept">
+      <figcaption>Approved concept</figcaption>
+    </figure>
+  </div>
+
+  <form method="post" action="{{ url_for('gates.decide_asset', part_id=part.id) }}">
+    <label class="field">Reason <span class="hint">required unless accepting</span>
+      <textarea name="reason" rows="2"></textarea>
+    </label>
+    <div class="actions">
+      <button name="decision" value="accept" class="primary">Accept</button>
+      <button name="decision" value="regenerate">Regenerate</button>
+      <button name="decision" value="reject" class="danger">Reject and stop</button>
+    </div>
+  </form>
+</article>
+{% else %}
+<p class="empty">No assets are waiting at the asset gate.</p>
+{% endfor %}
+{% endblock %}

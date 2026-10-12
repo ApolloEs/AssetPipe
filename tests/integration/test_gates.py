@@ -1,0 +1,282 @@
+"""The concept and asset gates, through Flask's test client and a real Postgres.
+
+Each decision is checked for all three of its effects: the gate_decisions
+row (with what was shown), the job or part status, and the next task.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from uuid import UUID
+
+import pytest
+from sqlalchemy import Engine, text
+
+from assetpipe.config import Settings
+from assetpipe.queue.tasks import register_worker
+from assetpipe.stages.concept import make_concept_stage
+from assetpipe.worker.worker import run_once
+
+PROMPT = "a wooden crate"  # what the conftest job_id fixture stores
+
+
+def put(settings: Settings, stored: str, content: bytes = b"x") -> str:
+    path = settings.storage_dir / stored
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return stored
+
+
+@pytest.fixture
+def candidates(settings: Settings) -> list[dict]:
+    return [
+        {"path": put(settings, f"tasks/c/1/concept-{i}.png", f"img{i}".encode()), "seed": 42 + i}
+        for i in range(3)
+    ]
+
+
+@pytest.fixture
+def concept_job(engine: Engine, job_id: UUID, candidates: list[dict]) -> UUID:
+    """A job the concept stage has finished: waiting at the concept gate."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE jobs SET status = 'CONCEPT_REVIEW', concept_paths = CAST(:c AS jsonb) "
+                "WHERE id = :id"
+            ),
+            {"c": json.dumps(candidates), "id": job_id},
+        )
+    return job_id
+
+
+@pytest.fixture
+def asset_part(engine: Engine, settings: Settings, job_id: UUID, part_job_id: UUID) -> UUID:
+    """A part the mesh stage has finished: waiting at the asset gate."""
+    concept = put(settings, "tasks/c/1/concept-0.png")
+    mesh = put(settings, "tasks/m/1/raw.glb", b"glTF")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE jobs SET status = 'IN_PROGRESS', confirmed_mode = 'single', "
+                "selected_concept_path = :c WHERE id = :id"
+            ),
+            {"c": concept, "id": job_id},
+        )
+        conn.execute(
+            text(
+                "UPDATE part_jobs SET status = 'ASSET_REVIEW', source_image_path = :c, "
+                "raw_mesh_path = :m, raw_tri_count = 121073 WHERE id = :id"
+            ),
+            {"c": concept, "m": mesh, "id": part_job_id},
+        )
+    return part_job_id
+
+
+def one(engine: Engine, sql: str, **params):
+    with engine.connect() as conn:
+        return conn.execute(text(sql), params).one()
+
+
+def rows(engine: Engine, sql: str, **params):
+    with engine.connect() as conn:
+        return conn.execute(text(sql), params).all()
+
+
+def decide(client, url: str, **form) -> str:
+    """Post a decision and return the page it redirects to (flash message included)."""
+    response = client.post(url, data=form)
+    assert response.status_code == 303
+    return client.get(response.headers["Location"]).get_data(as_text=True)
+
+
+# --- concept gate ---------------------------------------------------------------------
+
+
+def test_concept_page_shows_candidates_and_never_preselects_a_mode(
+    client, concept_job: UUID, candidates: list[dict]
+) -> None:
+    page = client.get("/gates/concept").get_data(as_text=True)
+    assert PROMPT in page
+    for candidate in candidates:
+        assert f"/files/{candidate['path']}" in page
+    assert "checked" not in page  # no classifier suggestion, so nothing pre-selected
+    assert 'value="kit" disabled' in page
+
+
+def test_accept_creates_the_part_and_queues_its_mesh(
+    client, engine: Engine, concept_job: UUID, candidates: list[dict]
+) -> None:
+    page = decide(client, f"/gates/concept/{concept_job}", decision="accept", chosen="1", mode="single")
+    assert "accept: recorded" in page
+
+    chosen = candidates[1]["path"]
+    job = one(engine, "SELECT status, confirmed_mode, selected_concept_path FROM jobs WHERE id = :id", id=concept_job)
+    assert tuple(job) == ("IN_PROGRESS", "single", chosen)
+
+    part = one(engine, "SELECT id, name, source_image_path, status FROM part_jobs WHERE job_id = :id", id=concept_job)
+    assert (part.name, part.source_image_path, part.status) == ("whole", chosen, "GENERATING")
+    task = one(engine, "SELECT stage, part_job_id FROM tasks WHERE job_id = :id", id=concept_job)
+    assert tuple(task) == ("mesh", part.id)
+
+    decision = one(engine, "SELECT decision, decided_by, confirmed_mode, subject FROM gate_decisions")
+    assert (decision.decision, decision.decided_by, decision.confirmed_mode) == ("accept", "user", "single")
+    assert decision.subject == {"prompt": PROMPT, "candidates": candidates, "chosen": chosen}
+
+
+def test_a_second_submit_is_refused_and_changes_nothing(
+    client, engine: Engine, concept_job: UUID
+) -> None:
+    url = f"/gates/concept/{concept_job}"
+    decide(client, url, decision="accept", chosen="0", mode="single")
+    page = decide(client, url, decision="accept", chosen="2", mode="single")
+
+    assert "already decided" in page
+    assert len(rows(engine, "SELECT 1 FROM gate_decisions")) == 1
+    assert len(rows(engine, "SELECT 1 FROM part_jobs WHERE job_id = :id", id=concept_job)) == 1
+
+
+@pytest.mark.parametrize(
+    ("form", "message"),
+    [
+        ({"chosen": "-1", "mode": "single"}, "choose one of the candidate images"),  # not the last one
+        ({"chosen": "3", "mode": "single"}, "choose one of the candidate images"),
+        ({"chosen": "first", "mode": "single"}, "choose one of the candidate images"),
+        ({"mode": "single"}, "choose one of the candidate images"),
+        ({"chosen": "0"}, "confirm the mode"),
+        ({"chosen": "0", "mode": "kit"}, "kit mode is not available yet"),
+    ],
+)
+def test_an_incomplete_accept_is_refused_and_writes_nothing(
+    client, engine: Engine, concept_job: UUID, form: dict, message: str
+) -> None:
+    page = decide(client, f"/gates/concept/{concept_job}", decision="accept", **form)
+    assert message in page
+    assert rows(engine, "SELECT 1 FROM gate_decisions") == []
+    assert one(engine, "SELECT status FROM jobs WHERE id = :id", id=concept_job).status == "CONCEPT_REVIEW"
+
+
+@pytest.mark.parametrize("decision", ["regenerate", "kill"])
+def test_anything_but_accept_needs_a_reason(client, engine: Engine, concept_job: UUID, decision: str) -> None:
+    page = decide(client, f"/gates/concept/{concept_job}", decision=decision, reason="   ")
+    assert f"say why you chose {decision}" in page
+    assert rows(engine, "SELECT 1 FROM gate_decisions") == []
+
+
+def test_regenerate_keeps_what_was_turned_down_and_requeues(
+    client, engine: Engine, concept_job: UUID, candidates: list[dict]
+) -> None:
+    decide(
+        client, f"/gates/concept/{concept_job}",
+        decision="regenerate", reason="too modern", prompt="an old wooden crate, iron bands",
+    )
+
+    job = one(engine, "SELECT status, prompt, concept_paths FROM jobs WHERE id = :id", id=concept_job)
+    assert (job.status, job.prompt, job.concept_paths) == ("QUEUED", "an old wooden crate, iron bands", None)
+    assert one(engine, "SELECT stage FROM tasks WHERE job_id = :id", id=concept_job).stage == "concept"
+
+    subject = one(engine, "SELECT subject FROM gate_decisions").subject
+    assert subject == {"prompt": PROMPT, "candidates": candidates, "chosen": None}  # the old ones
+
+
+def test_regenerate_without_a_new_prompt_keeps_the_old_one(client, engine: Engine, concept_job: UUID) -> None:
+    decide(client, f"/gates/concept/{concept_job}", decision="regenerate", reason="try again", prompt="  ")
+    assert one(engine, "SELECT prompt FROM jobs WHERE id = :id", id=concept_job).prompt == PROMPT
+
+
+def test_regenerated_concepts_really_arrive_with_new_seeds(
+    client, engine: Engine, settings: Settings, fake_fixture_provider, concept_job: UUID
+) -> None:
+    """Gate and stage together: the regenerate rule (reset to QUEUED) holds end to end."""
+    decide(client, f"/gates/concept/{concept_job}", decision="regenerate", reason="try again")
+    with engine.begin() as conn:
+        register_worker(conn, settings.worker_id, "test-host", 1)
+    stage = make_concept_stage({"fixture": fake_fixture_provider})
+    assert run_once(engine, settings, {"concept": stage}) is True
+
+    job = one(engine, "SELECT status, seed, concept_paths FROM jobs WHERE id = :id", id=concept_job)
+    assert job.status == "CONCEPT_REVIEW"
+    assert job.concept_paths[0]["seed"] == job.seed + 1000
+
+
+def test_kill_stops_the_job_and_queues_nothing(client, engine: Engine, concept_job: UUID) -> None:
+    decide(client, f"/gates/concept/{concept_job}", decision="kill", reason="not needed any more")
+    assert one(engine, "SELECT status FROM jobs WHERE id = :id", id=concept_job).status == "KILLED"
+    assert rows(engine, "SELECT 1 FROM tasks") == []
+    assert one(engine, "SELECT decision, reason FROM gate_decisions").reason == "not needed any more"
+
+
+def test_unknown_job_is_404_and_unknown_decision_refused(client, concept_job: UUID) -> None:
+    assert client.post("/gates/concept/00000000-0000-0000-0000-000000000000",
+                       data={"decision": "accept"}).status_code == 404
+    assert "unknown decision" in decide(client, f"/gates/concept/{concept_job}", decision="approve")
+
+
+# --- asset gate -------------------------------------------------------------------------
+
+
+def test_asset_page_shows_the_raw_mesh_in_model_viewer(client, asset_part: UUID) -> None:
+    page = client.get("/gates/asset").get_data(as_text=True)
+    assert '<model-viewer src="/files/tasks/m/1/raw.glb"' in page
+    assert "121,073 triangles" in page
+    assert "vendor/model-viewer-4.4.0/model-viewer.min.js" in page  # served locally, not a CDN
+
+
+def test_vendored_model_viewer_is_served(client) -> None:
+    response = client.get("/static/vendor/model-viewer-4.4.0/model-viewer.min.js")
+    assert response.status_code == 200
+    assert len(response.data) > 500_000
+
+
+def test_asset_accept_queues_normalize(client, engine: Engine, job_id: UUID, asset_part: UUID) -> None:
+    decide(client, f"/gates/asset/{asset_part}", decision="accept")
+
+    assert one(engine, "SELECT status FROM part_jobs WHERE id = :id", id=asset_part).status == "PROCESSING"
+    assert tuple(one(engine, "SELECT stage, part_job_id FROM tasks")) == ("normalize", asset_part)
+    decision = one(engine, "SELECT gate, decision, part_job_id, subject FROM gate_decisions")
+    assert (decision.gate, decision.decision, decision.part_job_id) == ("asset", "accept", asset_part)
+    assert decision.subject == {"raw_mesh": "tasks/m/1/raw.glb", "raw_tri_count": 121073}
+
+
+def test_regenerate_then_reject_stops_the_job_and_keeps_both_meshes_on_record(
+    client, engine: Engine, settings: Settings, job_id: UUID, asset_part: UUID
+) -> None:
+    """Your scenario: regenerate once, then give up on the second look."""
+    decide(client, f"/gates/asset/{asset_part}", decision="regenerate", reason="hull is lumpy")
+
+    part = one(engine, "SELECT status, raw_mesh_path FROM part_jobs WHERE id = :id", id=asset_part)
+    assert (part.status, part.raw_mesh_path) == ("GENERATING", None)
+    assert one(engine, "SELECT stage FROM tasks").stage == "mesh"
+
+    # The mesh stage delivers a second mesh (simulated), back at the gate.
+    second = put(settings, "tasks/m/2/raw.glb", b"glTF")
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE part_jobs SET status = 'ASSET_REVIEW', raw_mesh_path = :m, raw_tri_count = 98000 WHERE id = :id"),
+            {"m": second, "id": asset_part},
+        )
+    decide(client, f"/gates/asset/{asset_part}", decision="reject", reason="still wrong, abandoning")
+
+    assert one(engine, "SELECT status FROM part_jobs WHERE id = :id", id=asset_part).status == "REJECTED"
+    assert one(engine, "SELECT status FROM jobs WHERE id = :id", id=job_id).status == "KILLED"
+    history = rows(engine, "SELECT decision, subject ->> 'raw_mesh' AS mesh FROM gate_decisions ORDER BY decided_at")
+    assert [tuple(r) for r in history] == [
+        ("regenerate", "tasks/m/1/raw.glb"),
+        ("reject", "tasks/m/2/raw.glb"),
+    ]
+
+
+def test_asset_double_submit_and_missing_reason_are_refused(
+    client, engine: Engine, asset_part: UUID
+) -> None:
+    url = f"/gates/asset/{asset_part}"
+    assert "say why you chose reject" in decide(client, url, decision="reject")
+    decide(client, url, decision="accept")
+    assert "already decided" in decide(client, url, decision="accept")
+    assert len(rows(engine, "SELECT 1 FROM gate_decisions")) == 1
+
+
+def test_root_goes_to_the_concept_gate(client) -> None:
+    response = client.get("/")
+    assert response.status_code == 302
+    assert response.headers["Location"] == "/gates/concept"

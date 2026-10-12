@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Concept gate{% endblock %}
+
+{% block content %}
+<h1>Concept gate</h1>
+<p class="lead">Pick the image a mesh should be made from, confirm the mode, or send the job back.</p>
+
+{% for job in jobs %}
+<article class="card">
+  <header class="card-head">
+    <h2>{{ job.prompt }}</h2>
+    <p class="meta">
+      <span>{{ job.profile }}</span>
+      <span>{{ job.declared_size_meters }} m</span>
+      <span>requested: {{ job.requested_mode }}</span>
+      <span class="mono">{{ job.id }}</span>
+    </p>
+  </header>
+
+  <form method="post" action="{{ url_for('gates.decide_concept', job_id=job.id) }}">
+    <fieldset class="candidates">
+      <legend>Candidates</legend>
+      {% for candidate in job.concept_paths or [] %}
+      <label class="candidate">
+        <input type="radio" name="chosen" value="{{ loop.index0 }}">
+        <img src="{{ url_for('files', stored=candidate.path) }}" alt="Candidate {{ loop.index }}">
+        <span class="mono">seed {{ candidate.seed }}</span>
+      </label>
+      {% endfor %}
+    </fieldset>
+
+    <fieldset class="mode">
+      <legend>Mode</legend>
+      {# Pre-selected only when the classifier suggested one; never silently defaulted. #}
+      <label><input type="radio" name="mode" value="single"
+             {% if job.suggested_mode == 'single' %}checked{% endif %}> Single</label>
+      <label class="unavailable"><input type="radio" name="mode" value="kit" disabled> Kit (not available yet)</label>
+    </fieldset>
+
+    <label class="field">Reason <span class="hint">required unless accepting</span>
+      <textarea name="reason" rows="2"></textarea>
+    </label>
+    <label class="field">Amended prompt <span class="hint">regenerate only; leave empty to keep it</span>
+      <input type="text" name="prompt" maxlength="2000" placeholder="{{ job.prompt }}">
+    </label>
+
+    <div class="actions">
+      <button name="decision" value="accept" class="primary">Accept</button>
+      <button name="decision" value="regenerate">Regenerate</button>
+      <button name="decision" value="kill" class="danger">Kill job</button>
+    </div>
+  </form>
+</article>
+{% else %}
+<p class="empty">No jobs are waiting at the concept gate.</p>
+{% endfor %}
+{% endblock %}
