@@ -6,7 +6,7 @@ ASSET_REVIEW. This is the last time the pipeline talks to a provider:
 everything after the asset gate works on the file, not the generator.
 
 It enqueues nothing: the asset gate creates the normalize task when a human
-accepts.
+accepts. Each asset-gate regenerate shifts the seed (mesh_seed).
 """
 
 from __future__ import annotations
@@ -40,6 +40,12 @@ def count_triangles(path: Path) -> int:
     return triangles
 
 
+def mesh_seed(base_seed: int, regenerations: int) -> int:
+    """Each asset-gate regenerate moves to the next seed, so the generator is not
+    asked for the same mesh again. Derived from the decision history, never stored."""
+    return base_seed + regenerations
+
+
 def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
     """Build the stage. Providers are passed in, keyed by the name jobs.provider holds."""
 
@@ -48,7 +54,10 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
             part = conn.execute(
                 text(
                     """
-                    SELECT p.source_image_path, j.provider, j.seed
+                    SELECT p.source_image_path, j.provider, j.seed,
+                           (SELECT count(*) FROM gate_decisions d
+                            WHERE d.part_job_id = p.id AND d.gate = 'asset'
+                              AND d.decision = 'regenerate') AS regenerations
                     FROM part_jobs p JOIN jobs j ON j.id = p.job_id
                     WHERE p.id = :id
                     """
@@ -58,7 +67,9 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
 
         provider = provider_for(providers, part.provider)
         raw = provider.generate_mesh(
-            ctx.absolute(part.source_image_path), MeshParams(seed=part.seed), ctx.workdir
+            ctx.absolute(part.source_image_path),
+            MeshParams(seed=mesh_seed(part.seed, part.regenerations)),
+            ctx.workdir,
         )
         ctx.check()
         triangles = count_triangles(raw.path)

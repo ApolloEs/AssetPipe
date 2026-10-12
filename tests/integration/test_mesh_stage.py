@@ -141,6 +141,42 @@ def test_nothing_runs_past_the_asset_gate(
     assert others == 0  # the normalize task is the asset gate's to create
 
 
+class SeedRecorder:
+    """Wraps a provider and remembers the seed each mesh was asked for.
+
+    The fixture serves one mesh per asset whatever the seed, so the seed
+    passed in is what proves a regenerate asks for something new.
+    """
+
+    def __init__(self, inner: LocalFixtureProvider) -> None:
+        self.inner = inner
+        self.name = inner.name
+        self.model_version = inner.model_version
+        self.seeds: list[int] = []
+
+    def generate_mesh(self, image: Path, params: MeshParams, out_dir: Path) -> RawMesh:
+        self.seeds.append(params.seed)
+        return self.inner.generate_mesh(image, params, out_dir)
+
+
+@pytest.mark.parametrize("regenerations", [0, 1, 2])
+def test_each_asset_regenerate_asks_for_the_next_seed(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, job_id: UUID,
+    part_job_id: UUID, mesh_task: UUID, record_decision, regenerations: int,
+) -> None:
+    for _ in range(regenerations):
+        record_decision(job_id, gate="asset", decision="regenerate", part_job_id=part_job_id)
+    # Concept-gate history must not shift the mesh seed.
+    record_decision(job_id, gate="concept", decision="regenerate")
+
+    recorder = SeedRecorder(provider)
+    run_mesh(engine, settings, recorder)
+
+    with engine.connect() as conn:
+        base = conn.execute(text("SELECT seed FROM jobs WHERE id = :id"), {"id": job_id}).scalar_one()
+    assert recorder.seeds == [base + regenerations]
+
+
 class GarbageProvider:
     """Returns something that is not a mesh at all."""
 

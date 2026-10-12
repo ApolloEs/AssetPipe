@@ -11,6 +11,7 @@ Run with the dev .env so DATABASE_URL is set:
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterator
 from pathlib import Path
@@ -115,6 +116,50 @@ def settings(test_db_url: str, tmp_path: Path) -> Settings:
             "WORKER_ID": "worker-a",
         }
     )
+
+
+@pytest.fixture
+def record_decision(engine: Engine):
+    """Insert a gate decision directly, with a valid subject unless one is given."""
+
+    def record(
+        job_id: UUID,
+        *,
+        gate: str,
+        decision: str,
+        part_job_id: UUID | None = None,
+        subject: dict | None = None,
+        confirmed_mode: str | None = None,
+    ) -> None:
+        if subject is None:
+            subject = (
+                {"prompt": "a wooden crate", "candidates": [], "chosen": None}
+                if gate == "concept"
+                else {"raw_mesh": "tasks/x/1/raw.glb", "raw_tri_count": 12}
+            )
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO gate_decisions
+                        (job_id, part_job_id, gate, decision, reason, confirmed_mode,
+                         decided_by, subject)
+                    VALUES (:job_id, :part_job_id, :gate, :decision, :reason, :mode,
+                            'user', CAST(:subject AS jsonb))
+                    """
+                ),
+                {
+                    "job_id": job_id,
+                    "part_job_id": part_job_id,
+                    "gate": gate,
+                    "decision": decision,
+                    "reason": None if decision == "accept" else "test reason",
+                    "mode": confirmed_mode,
+                    "subject": json.dumps(subject),
+                },
+            )
+
+    return record
 
 
 @pytest.fixture

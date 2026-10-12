@@ -4,6 +4,10 @@ Reads the job, asks its provider for candidate images in the attempt's
 workdir, and returns an Outcome that records them and moves the job to
 CONCEPT_REVIEW. It enqueues nothing: the concept gate creates the mesh task
 when a human accepts, so a stage never runs past a human decision.
+
+A regenerate at the gate must reset the job to QUEUED before enqueueing the
+next concept task: apply only moves a QUEUED job on. Each regenerate also
+shifts the seed (concept_seed), so the new candidates really are new.
 """
 
 from __future__ import annotations
@@ -20,6 +24,16 @@ from assetpipe.worker.stage import Stage, StageContext
 
 CONCEPT_COUNT = 4
 
+# Each round of candidates uses consecutive seeds (seed, seed+1, ...). Rounds
+# start this far apart so a regenerate never reuses an earlier round's seeds.
+# Far above any provider's max_concepts.
+REGENERATION_STRIDE = 1000
+
+
+def concept_seed(base_seed: int, regenerations: int) -> int:
+    """First seed of a round. Derived from the decision history, never stored."""
+    return base_seed + REGENERATION_STRIDE * regenerations
+
 
 def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEPT_COUNT) -> Stage:
     """Build the stage. Providers are passed in, keyed by the name jobs.provider holds."""
@@ -27,13 +41,22 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
     def concept(ctx: StageContext) -> Outcome:
         with ctx.engine.connect() as conn:
             job = conn.execute(
-                text("SELECT prompt, seed, provider FROM jobs WHERE id = :id"),
+                text(
+                    """
+                    SELECT j.prompt, j.seed, j.provider,
+                           (SELECT count(*) FROM gate_decisions d
+                            WHERE d.job_id = j.id AND d.gate = 'concept'
+                              AND d.decision = 'regenerate') AS regenerations
+                    FROM jobs j WHERE j.id = :id
+                    """
+                ),
                 {"id": ctx.lease.job_id},
             ).one()
 
         provider = provider_for(providers, job.provider)
         n = min(count, provider.capabilities().max_concepts)
-        images = provider.generate_concepts(job.prompt, n, job.seed, ctx.workdir)
+        seed = concept_seed(job.seed, job.regenerations)
+        images = provider.generate_concepts(job.prompt, n, seed, ctx.workdir)
         ctx.check()
 
         candidates = [

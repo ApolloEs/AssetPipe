@@ -85,6 +85,21 @@ def test_concepts_are_stored_and_the_job_waits_for_review(
         assert (settings.storage_dir / candidate["path"]).is_file()
 
 
+@pytest.mark.parametrize("regenerations", [1, 2])
+def test_each_regenerate_starts_a_new_round_of_seeds(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, job_id: UUID,
+    concept_task: UUID, record_decision, regenerations: int,
+) -> None:
+    for _ in range(regenerations):
+        record_decision(job_id, gate="concept", decision="regenerate")
+
+    run_concept(engine, settings, {"fixture": provider})
+
+    job = job_row(engine, job_id)
+    first = job.seed + 1000 * regenerations  # no overlap with any earlier round
+    assert [c["seed"] for c in job.concept_paths] == [first, first + 1, first + 2]
+
+
 def test_candidates_shown_at_the_gate_are_all_different(
     engine: Engine, settings: Settings, provider: LocalFixtureProvider, job_id: UUID,
     concept_task: UUID,
