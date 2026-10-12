@@ -118,6 +118,37 @@ def settings(test_db_url: str, tmp_path: Path) -> Settings:
     )
 
 
+FIXTURE_NAMES = ("cannon-mobile", "ship-pirate-medium", "tree-park-pine-large")
+
+
+@pytest.fixture
+def fake_fixture_provider(tmp_path: Path):
+    """A LocalFixtureProvider over tiny stand-in files (no real GLBs needed)."""
+    from assetpipe.providers.fixture import LocalFixtureProvider
+
+    root = tmp_path / "fixtures"
+    for name in FIXTURE_NAMES:
+        for folder, suffix in (("source", ".glb"), ("images", ".png")):
+            path = root / folder / f"{name}{suffix}"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{folder} {name}")
+    return LocalFixtureProvider(root)
+
+
+@pytest.fixture
+def app(settings: Settings, engine: Engine, fake_fixture_provider):
+    from assetpipe.web import create_app
+
+    app = create_app(settings, engine, {"fixture": fake_fixture_provider}, sweep=False)
+    app.testing = True
+    return app
+
+
+@pytest.fixture
+def client(app):
+    return app.test_client()
+
+
 @pytest.fixture
 def record_decision(engine: Engine):
     """Insert a gate decision directly, with a valid subject unless one is given."""

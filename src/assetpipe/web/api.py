@@ -1,0 +1,190 @@
+"""Job submission API (JSON)
+
+    POST /assets        submit a job, idempotent on idempotency_key
+    GET  /assets/<id>   a job's current state
+
+Submission writes the job and its concept task in one transaction
+then returns at once -> no worker needs to be running for a job to be accepted
+"""
+
+from __future__ import annotations
+
+import math
+import secrets
+
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+from flask import Blueprint, Response, jsonify, request, url_for
+from sqlalchemy import Connection, Row, text
+
+from assetpipe.providers.base import Provider
+from assetpipe.queue.tasks import NewTask, enqueue
+from assetpipe.web import services
+
+bp = Blueprint("api", __name__, url_prefix="/assets")
+
+MODES = ("single", "kit", "unspecified")
+DEFAULT_PROVIDER = "fixture"
+MAX_PROMPT = 2000
+MAX_KEY = 200
+MAX_SEED = 2 ** 63 - 1 # job.seed is bigint
+
+# Compared on a repeated idempotency key. Seed only when the client sent one:
+# an omitted seed is chosen at random, and a retry would choose another
+COMPARED = ("prompt", "requested_mode", "profile", "declared_size_meters", "provider")
+
+JOB_COLUMNS = """
+    id, status, prompt, requested_mode, confirmed_mode, profile, declared_size_meters, provider, seed, created_at, updated_at
+"""
+
+
+def validate(
+    body: Any, providers: Mapping[str, Provider], profiles_dir: Path
+) -> tuple[dict[str, Any], list[str]]:
+    """Check a submission. Returns (clean values, errors). Errors empty means valid"""
+    if not isinstance(body, dict):
+        return {}, ["body must be a JSON object"]
+
+    errors: list[str] = []
+    job: dict[str, Any] = {}
+
+    prompt = body.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        errors.append("prompt is required")
+    elif len(prompt) > MAX_PROMPT:
+        errors.append(f"prompt must be at most {MAX_PROMPT} characters")
+    else:
+        job["prompt"] = prompt.strip()
+
+    key = body.get("idempotency_key")
+    if not isinstance(key, str) or not key.strip():
+        errors.append("idempotency_key is required")
+    elif len(key) > MAX_KEY:
+        errors.append(f"idempotency_key must be at most {MAX_KEY} characters")
+    else:
+        job["idempotency_key"] = key
+
+    # No default: the system may suggest a mode, never apply it silently
+    mode = body.get("mode")
+    if mode not in MODES:
+        errors.append(f"mode is required: one of {', '.join(MODES)}")
+    elif mode == "kit":
+        errors.append("kit mode is not available yet, submit as single or unspecified")
+    else:
+        job["requested_mode"] = mode
+
+    profile = body.get("profile")
+    if not isinstance(profile, str) or not profile:
+        errors.append("profile is required")
+    elif not profile.isidentifier() or not (profiles_dir / f"{profile}.yaml").is_file():
+        # isidentifier(), a profile name is never a path ("../x" never reaches the disk)
+        errors.append(f"unknown profile {profile!r}")
+    else:
+        job["profile"] = profile
+
+    size = body.get("declared_size_meters")
+    # bool is a subclass of int in Python. reject true/false explicitly
+    if isinstance(size, bool) or not isinstance(size, (int, float)):
+        errors.append("declared_size_meters is required: a number of meters")
+    elif not math.isfinite(size) or size <= 0:
+        errors.append("declared_size_meters must be greater than 0")
+    else:
+        job["declared_size_meters"] = float(size)
+
+    provider_name = body.get("provider", DEFAULT_PROVIDER)
+    provider = providers.get(provider_name) if isinstance(provider_name, str) else None
+    if provider is None:
+        errors.append(f"unknown provider {provider_name!r}")
+    elif not provider.capabilities().text_conditioning:
+        # Capability negotiation: refuse now, not halfway through the pipeline
+        errors.append(f"provider {provider_name!r} cannot generate from a text prompt")
+    else:
+        job["provider"] = provider_name
+
+    if "seed" in body:
+        seed = body["seed"]
+        if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= MAX_SEED:
+            errors.append(f"seed must be an integer from 0 to {MAX_SEED}")
+        else:
+            job["seed"] = seed
+
+    return job, errors
+
+def job_json(row: Row) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "status": row.status,
+        "prompt": row.prompt,
+        "mode": row.requested_mode,
+        "confirmed_mode": row.confirmed_mode,
+        "profile": row.profile,
+        "declared_size_meters": row.declared_size_meters,
+        "provider": row.provider,
+        "seed": row.seed,
+        "created_at": row.created_at.isoformat(),
+        "updated_at": row.updated_at.isoformat(),
+        "links": {"self": url_for("api.get_job", job_id=row.id)},
+    }
+
+def _find_by_key(conn: Connection, key: str) -> Row:
+    return conn.execute(
+        text(f"SELECT {JOB_COLUMNS} FROM jobs WHERE idempotency_key = :key"), {"key": key}
+    ).one()
+
+def _same_request(existing: Row, job: dict[str, Any], seed_sent: bool) -> bool:
+    fields = COMPARED + (("seed",) if seed_sent else ())
+    return all(getattr(existing, f) == job[f] for f in fields)
+
+@bp.post("")
+def submit() -> tuple[Response, int] | tuple[Response, int, dict[str, str]]:
+    svc = services()
+    body = request.get_json(silent=True)
+    if body is None:
+        return jsonify(errors=["body must be JSON (Content-Type: application/json)"]), 400
+
+    job, errors = validate(body, svc.providers, svc.settings.profiles_dir)
+    if errors:
+        return jsonify(errors=errors), 422
+
+    seed_sent = "seed" in job
+    job.setdefault("seed", secrets.randbelow(2**31))
+
+    with svc.engine.begin() as conn:
+        # ON CONFLICT: a concurrent duplicate waits for the first insert to commit
+        # then inserts nothing, the SELECT below then finds that job
+        new_id = conn.execute(
+            text(
+                """
+                INSERT INTO jobs (idempotency_key, prompt, profile, declared_size_meters,
+                                    provider, seed, requested_mode)
+                VALUES (:idempotency_key, :prompt, :profile, :declared_size_meters, :provider, :seed, :requested_mode)
+                ON CONFLICT (idempotency_key) DO NOTHING
+                RETURNING id
+                """
+            ),
+            job,
+        ).scalar_one_or_none()
+
+        if new_id is not None:
+            enqueue(conn, NewTask("concept", new_id))
+        row = _find_by_key(conn, job["idempotency_key"])
+
+    if new_id is not None:
+        return jsonify(job_json(row)), 201, {"Location": url_for("api.get_job", job_id=new_id)}
+    if _same_request(row, job, seed_sent):
+        return jsonify(job_json(row)), 200 # a retry: same job
+    return jsonify(errors=["idempotency_key was already used for a different request"]), 409
+
+@bp.get("/<uuid:job_id>")
+def get_job(job_id: UUID) -> tuple[Response, int]:
+    with services().engine.connect() as conn:
+        row = conn.execute(
+            text(f"SELECT {JOB_COLUMNS} FROM jobs WHERE id = :id"), {"id": job_id}
+        ).one_or_none()
+    if row is None:
+        return jsonify(errors=["no such job"]), 404
+    return jsonify(job_json(row)), 200
+
