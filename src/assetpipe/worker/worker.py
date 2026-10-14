@@ -91,7 +91,7 @@ def run_once(engine: Engine, settings: Settings, stages: Mapping[str, Stage]) ->
 
     claimed_at = time.monotonic() # before the claim is sent (see LeaseKeeper)
     with engine.begin() as conn:
-        lease = claim(conn, settings.worker_id, lease_for)
+        lease = claim(conn, settings.worker_id, lease_for, stages=list(stages))
     if lease is None:
         return False
 

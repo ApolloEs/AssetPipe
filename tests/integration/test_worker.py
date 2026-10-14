@@ -198,9 +198,13 @@ def test_failing_stage_is_recorded_with_its_message(
     assert not workdirs[0].exists()
 
 
-def test_unknown_stage_fails_the_task(engine: Engine, settings: Settings, task_id: UUID) -> None:
-    assert run_once(engine, settings, {}) is True
-    assert "no handler" in task_row(engine, task_id).last_error
+def test_a_worker_never_claims_a_stage_it_cannot_run(
+    engine: Engine, settings: Settings, task_id: UUID
+) -> None:
+    # It used to claim the task and fail it with "no handler"; now it waits.
+    assert run_once(engine, settings, {}) is False
+    row = task_row(engine, task_id)
+    assert (row.status, row.last_error) == ("queued", None)
 
 
 def test_nothing_to_claim_returns_false(engine: Engine, settings: Settings) -> None:

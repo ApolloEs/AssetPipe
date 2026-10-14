@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from assetpipe.providers.base import Provider
+from assetpipe.worker.stage import Stage
 
 
 def provider_for(providers: Mapping[str, Provider], name: str) -> Provider:
@@ -13,3 +14,17 @@ def provider_for(providers: Mapping[str, Provider], name: str) -> Provider:
     if provider is None:
         raise LookupError(f"no provider named {name!r}")
     return provider
+
+def build_stages(providers: Mapping[str, Provider]) -> dict[str, Stage]:
+    """Every stage this codebase can run, keyed by tasks.stage
+    
+    A worker claims only these, so a task for a stage not written yet awaits in the queue instead of failing
+    """
+    # each stage module imports provider_for from this module
+    from assetpipe.stages.concept import make_concept_stage
+    from assetpipe.stages.mesh import make_mesh_stage
+
+    return {
+        "concept": make_concept_stage(providers),
+        "mesh": make_mesh_stage(providers),
+    }

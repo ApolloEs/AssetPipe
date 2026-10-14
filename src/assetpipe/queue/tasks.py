@@ -125,9 +125,12 @@ def enqueue(conn: Connection, task: NewTask) -> UUID:
         {"stage": task.stage, "job_id": task.job_id, "part_job_id": task.part_job_id},
     ).scalar_one()
 
-def claim(conn: Connection, worker_id: str, lease_for: timedelta) -> Lease | None:
+def claim(conn: Connection, worker_id: str, lease_for: timedelta, *, stages: Sequence[str] | None = None) -> Lease | None:
     """Lease the oldest runnable task or return None if there is none
     
+    stages limits the claim to tasks this worker can run. a task for any other stage waits in the queue for a worker that can
+    None claims any stage (for tests), a worker always passes its own list
+
     Commit right after this, the lease only protects the task once other workers can see it
     """
     row = conn.execute(
@@ -143,6 +146,7 @@ def claim(conn: Connection, worker_id: str, lease_for: timedelta) -> Lease | Non
             WHERE id = (
                 SELECT id FROM tasks
                 WHERE status = 'queued' AND run_after <= clock_timestamp()
+                    AND (CAST(:stages AS text[]) IS NULL OR stage = ANY(:stages))
                 ORDER BY run_after
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
@@ -150,7 +154,7 @@ def claim(conn: Connection, worker_id: str, lease_for: timedelta) -> Lease | Non
             RETURNING id, lease_token, stage, job_id, part_job_id, attempts
             """
         ),
-        {"worker_id": worker_id, "lease_for": lease_for},
+        {"worker_id": worker_id, "lease_for": lease_for, "stages": None if stages is None else list(stages)},
     ).one_or_none()
 
     if row is None:
