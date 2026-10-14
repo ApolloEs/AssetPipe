@@ -74,7 +74,7 @@ def inflate(parts: list[trimesh.Trimesh]) -> list[trimesh.Trimesh]:
                 # Interpolate UVs at the new vertices or the texture mapping is lost
                 v, f, attrs = remesh.subdivide(p.vertices, p.faces, vertex_attributes={"uv": uv})
                 subdivided.append(rebuild(p, v, f, attrs["uv"]))
-            parts = subdivided
+        parts = subdivided
     return parts
 
 def misplace(parts: list[trimesh.Trimesh], up_axis: str) -> None:

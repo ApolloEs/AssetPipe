@@ -1,0 +1,3 @@
+# Vendored third-party files stay byte-for-byte as released (integrity-checked
+# against their published hashes); never let core.autocrlf rewrite them.
+src/assetpipe/web/static/vendor/** -text
