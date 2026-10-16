@@ -1,0 +1,13 @@
+# Contract profile: a prop that rests on the floor (crate, batel, cannon, chair)
+# Only rules that differ between categories live here. Rules that are the same for every asset
+# (such as the +/-2% size tolerance) live in the contract code
+
+name: prop
+
+up_axis: "+Y"       # the glTF convention
+forward_axis: "+Z"  # the glTF front
+origin: base_center # the center of the bounding box's bottom face. it sits on the floor
+
+max_triangles: 20000
+max_texture_size: 2048
+max_file_bytes: 8388608   # 8 MiB. exceeding is a warning not a failure

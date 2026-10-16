@@ -20,6 +20,7 @@ from uuid import UUID
 from flask import Blueprint, Response, jsonify, request, url_for
 from sqlalchemy import Connection, Row, text
 
+from assetpipe.contract.profile import ProfileError, load_profile
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, enqueue
 from assetpipe.web import services
@@ -79,11 +80,15 @@ def validate(
     profile = body.get("profile")
     if not isinstance(profile, str) or not profile:
         errors.append("profile is required")
-    elif not profile.isidentifier() or not (profiles_dir / f"{profile}.yaml").is_file():
-        # isidentifier(), a profile name is never a path ("../x" never reaches the disk)
-        errors.append(f"unknown profile {profile!r}")
     else:
-        job["profile"] = profile
+        # The real loader, not just "the file exists": a broken profile is
+        # refused here rather than failing later inside Blender.
+        try:
+            load_profile(profile, profiles_dir)
+        except ProfileError as exc:
+            errors.append(str(exc))
+        else:
+            job["profile"] = profile
 
     size = body.get("declared_size_meters")
     # bool is a subclass of int in Python. reject true/false explicitly
