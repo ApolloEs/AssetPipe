@@ -51,6 +51,8 @@ legend { font-weight: 600; margin-bottom: 8px; }
 .candidate:has(input:checked) { border-color: var(--accent); }
 .candidate img { width: 128px; height: 128px; object-fit: contain; image-rendering: pixelated; }
 .unavailable { color: var(--muted); }
+fieldset.up { gap: 8px 18px; }
+fieldset.up legend { display: grid; gap: 2px; }
 
 .field { display: grid; gap: 4px; font-weight: 600; }
 .hint { font-weight: 400; color: var(--muted); font-size: 14px; }

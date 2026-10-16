@@ -7,6 +7,7 @@ row (with what was shown), the job or part status, and the next task.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from uuid import UUID
 
@@ -66,7 +67,7 @@ def asset_part(engine: Engine, settings: Settings, job_id: UUID, part_job_id: UU
         conn.execute(
             text(
                 "UPDATE part_jobs SET status = 'ASSET_REVIEW', source_image_path = :c, "
-                "raw_mesh_path = :m, raw_tri_count = 121073 WHERE id = :id"
+                "raw_mesh_path = :m, raw_tri_count = 121073, raw_up_axis = '+Z' WHERE id = :id"
             ),
             {"c": concept, "m": mesh, "id": part_job_id},
         )
@@ -235,7 +236,76 @@ def test_asset_accept_queues_normalize(client, engine: Engine, job_id: UUID, ass
     assert tuple(one(engine, "SELECT stage, part_job_id FROM tasks")) == ("normalize", asset_part)
     decision = one(engine, "SELECT gate, decision, part_job_id, subject FROM gate_decisions")
     assert (decision.gate, decision.decision, decision.part_job_id) == ("asset", "accept", asset_part)
-    assert decision.subject == {"raw_mesh": "tasks/m/1/raw.glb", "raw_tri_count": 121073}
+    assert decision.subject == {
+        "raw_mesh": "tasks/m/1/raw.glb",
+        "raw_tri_count": 121073,
+        "provider_up_axis": "+Z",
+        "up_axis": "+Z",  # nothing chosen, so the provider's report stands
+    }
+
+
+# --- which way is up ------------------------------------------------------------------
+
+
+def set_up_axis(engine: Engine, part_id: UUID, axis: str | None) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE part_jobs SET raw_up_axis = :a WHERE id = :id"), {"a": axis, "id": part_id}
+        )
+
+
+def test_the_reported_up_axis_is_preselected(client, asset_part: UUID) -> None:
+    page = client.get("/gates/asset").get_data(as_text=True)
+    assert re.search(r'value="\+Z"\s+checked', page)
+    assert len(re.findall(r"\bchecked\b", page)) == 1  # only the reported one
+    assert "the generator reports +Z" in page
+
+
+def test_an_unknown_up_axis_must_be_chosen_before_accepting(
+    client, engine: Engine, asset_part: UUID
+) -> None:
+    set_up_axis(engine, asset_part, None)
+    url = f"/gates/asset/{asset_part}"
+
+    assert "choose which way is up" in decide(client, url, decision="accept")
+    assert rows(engine, "SELECT 1 FROM gate_decisions") == []
+
+    decide(client, url, decision="accept", up_axis="-Y")
+    part = one(engine, "SELECT status, raw_up_axis FROM part_jobs WHERE id = :id", id=asset_part)
+    assert tuple(part) == ("PROCESSING", "-Y")
+    subject = one(engine, "SELECT subject FROM gate_decisions").subject
+    assert (subject["provider_up_axis"], subject["up_axis"]) == (None, "-Y")
+
+
+def test_the_reviewer_can_correct_the_provider(client, engine: Engine, asset_part: UUID) -> None:
+    decide(client, f"/gates/asset/{asset_part}", decision="accept", up_axis="-X")
+    assert one(engine, "SELECT raw_up_axis FROM part_jobs WHERE id = :id", id=asset_part).raw_up_axis == "-X"
+    subject = one(engine, "SELECT subject FROM gate_decisions").subject
+    assert (subject["provider_up_axis"], subject["up_axis"]) == ("+Z", "-X")  # both kept
+
+
+def test_an_invalid_up_axis_is_refused(client, engine: Engine, asset_part: UUID) -> None:
+    assert "unknown up direction" in decide(
+        client, f"/gates/asset/{asset_part}", decision="accept", up_axis="+W"
+    )
+    assert rows(engine, "SELECT 1 FROM gate_decisions") == []
+
+
+def test_regenerate_forgets_the_old_meshes_up_axis(client, engine: Engine, asset_part: UUID) -> None:
+    decide(client, f"/gates/asset/{asset_part}", decision="regenerate", reason="lumpy")
+    assert one(engine, "SELECT raw_up_axis FROM part_jobs WHERE id = :id", id=asset_part).raw_up_axis is None
+
+
+def test_the_database_refuses_processing_without_an_up_axis(engine: Engine, asset_part: UUID) -> None:
+    """Migration 0003's guarantee, independent of the gate code."""
+    from sqlalchemy.exc import IntegrityError
+
+    set_up_axis(engine, asset_part, None)
+    with pytest.raises(IntegrityError, match="ck_part_jobs_up_known_after_review"):
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE part_jobs SET status = 'PROCESSING' WHERE id = :id"), {"id": asset_part}
+            )
 
 
 def test_regenerate_then_reject_stops_the_job_and_keeps_both_meshes_on_record(

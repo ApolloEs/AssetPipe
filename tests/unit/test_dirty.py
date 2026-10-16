@@ -126,6 +126,12 @@ def test_textures_are_embedded_and_uvs_kept(
     assert all(getattr(p.visual, "uv", None) is not None for p in stored_parts)
 
 
+def test_sidecar_records_where_up_was_rotated_to(output: Path) -> None:
+    sidecar = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
+    assert sidecar == {"up_axis": dirty.up_axis_for(ASSET)}
+    assert sidecar["up_axis"] in dirty.UP_AXIS_ROTATIONS
+
+
 # --- determinism ----------------------------------------------------------------------
 
 

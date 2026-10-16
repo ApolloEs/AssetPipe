@@ -91,6 +91,26 @@ def test_mesh_is_found_from_a_renamed_copy_of_its_image(fixtures: Path, tmp_path
     assert raw.gpu_seconds == 0.0
 
 
+@pytest.mark.parametrize(
+    ("sidecar", "expected"),
+    [
+        ('{"up_axis": "-Z"}', "-Z"),
+        (None, None),  # no sidecar: unknown, so the gate asks
+        ('{"up_axis": "sideways"}', None),  # not an axis: treated as unknown
+        ("not json", None),
+    ],
+)
+def test_up_axis_comes_from_dirty_pys_sidecar(
+    fixtures: Path, tmp_path: Path, sidecar: str | None, expected: str | None
+) -> None:
+    if sidecar is not None:
+        (fixtures / "generated" / "cannon-mobile.json").write_text(sidecar)
+    raw = LocalFixtureProvider(fixtures).generate_mesh(
+        fixtures / "images" / "cannon-mobile.png", PARAMS, tmp_path / "w"
+    )
+    assert raw.up_axis == expected
+
+
 def test_missing_generated_mesh_points_at_dirty_py(tmp_path: Path) -> None:
     fixtures = make_fixtures(tmp_path / "fixtures", generated=False)
     provider = LocalFixtureProvider(fixtures)

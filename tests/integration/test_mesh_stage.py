@@ -106,6 +106,32 @@ def test_raw_mesh_is_measured_as_it_arrived_and_awaits_review(
     assert (settings.storage_dir / part.raw_mesh_path).is_file()
 
 
+def test_the_providers_up_axis_is_stored_for_the_gate(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, part_job_id: UUID,
+    mesh_task: UUID,
+) -> None:
+    sidecar = provider._assets[0].raw_mesh.with_suffix(".json")
+    sidecar.write_text('{"up_axis": "+Z"}')
+    run_mesh(engine, settings, provider)
+    with engine.connect() as conn:
+        up = conn.execute(
+            text("SELECT raw_up_axis FROM part_jobs WHERE id = :id"), {"id": part_job_id}
+        ).scalar_one()
+    assert up == "+Z"
+
+
+def test_an_unknown_up_axis_is_stored_as_null(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, part_job_id: UUID,
+    mesh_task: UUID,
+) -> None:
+    run_mesh(engine, settings, provider)  # this fixture folder has no sidecar
+    with engine.connect() as conn:
+        up = conn.execute(
+            text("SELECT raw_up_axis FROM part_jobs WHERE id = :id"), {"id": part_job_id}
+        ).scalar_one()
+    assert up is None
+
+
 def test_gpu_time_is_recorded_even_when_zero(
     engine: Engine, settings: Settings, provider: LocalFixtureProvider, part_job_id: UUID,
     mesh_task: UUID,

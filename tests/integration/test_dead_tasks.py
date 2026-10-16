@@ -55,9 +55,16 @@ def status_of(engine: Engine, table: str, row_id: UUID) -> str:
 
 @pytest.fixture
 def processing_part(engine: Engine, job_id: UUID, part_job_id: UUID) -> UUID:
-    """A single-mode job past the concept gate, its one part being processed."""
+    """A single-mode job past both gates, its one part being processed.
+
+    Past the asset gate a part always has its up axis (migration 0003).
+    """
     set_status(engine, "jobs", job_id, "IN_PROGRESS")
-    set_status(engine, "part_jobs", part_job_id, "PROCESSING")
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE part_jobs SET status = 'PROCESSING', raw_up_axis = '+Y' WHERE id = :id"),
+            {"id": part_job_id},
+        )
     return part_job_id
 
 

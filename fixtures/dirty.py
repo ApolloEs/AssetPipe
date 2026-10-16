@@ -16,6 +16,7 @@ Deterministic: every random choice is seeded from the asset's name, so the same 
 from __future__ import annotations
 
 import hashlib
+import json
 import sys
 from pathlib import Path
 
@@ -112,9 +113,24 @@ def write(parts: list[trimesh.Trimesh], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(scene.export(file_type="glb"))
 
+def up_axis_for(name: str) -> str:
+    """Where this fixture's real up is rotated to. Chosen once, from the name."""
+    return sorted(UP_AXIS_ROTATIONS)[seed_for(name) % len(UP_AXIS_ROTATIONS)]
+
+
+def write_sidecar(name: str, up_axis: str) -> None:
+    """What a real generator knows about its own output: its up convention.
+
+    The fixture provider reports this, as a real provider would report its
+    fixed convention, so normalize never has to guess.
+    """
+    sidecar = GENERATED / f"{name}.json"
+    sidecar.write_text(json.dumps({"up_axis": up_axis}, indent=2) + "\n", encoding="utf-8")
+
+
 def dirty(name: str) -> None:
-    seed= seed_for(name)
-    up_axis = sorted(UP_AXIS_ROTATIONS)[seed % len(UP_AXIS_ROTATIONS)]
+    seed = seed_for(name)
+    up_axis = up_axis_for(name)
 
     parts = load_parts(SOURCE / f"{name}.glb")
     before = sum(len(p.faces) for p in parts)
@@ -122,6 +138,7 @@ def dirty(name: str) -> None:
     misplace(parts, up_axis)
     parts = damage(parts, np.random.default_rng(seed))
     write(parts, GENERATED / f"{name}.glb")
+    write_sidecar(name, up_axis)
 
     after = sum(len(p.faces) for p in parts)
     print(f"{name}: {before:,} -> {after:,} triangles, {len(parts)} parts, up is now {up_axis}")

@@ -37,6 +37,9 @@ class MeshParams:
 class RawMesh:
     path: Path # a GLB file inside out_dir
     gpu_seconds: float = 0.0 # Recorded as a cost event
+    # Where "up" points in this file, as a glTF axis ("+Z"), when the provider
+    # knows its own output convention. None: the reviewer chooses at the asset gate.
+    up_axis: str | None = None
 
 @dataclass(frozen=True)
 class ProviderCapabilities:

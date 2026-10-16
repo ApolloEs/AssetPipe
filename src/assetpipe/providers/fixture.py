@@ -12,12 +12,15 @@ Layout relative to the fixtures dir:
 from __future__ import annotations
 
 import hashlib
+import json
 import random
 import re
 import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
+
+from assetpipe.contract.profile import AXES as UP_AXES
 from assetpipe.providers.base import (
     ConceptImage,
     HealthStatus,
@@ -95,7 +98,7 @@ class LocalFixtureProvider:
         out_dir.mkdir(parents=True, exist_ok=True)
         target = out_dir / "raw.glb"
         shutil.copyfile(asset.raw_mesh, target)
-        return RawMesh(path=target)
+        return RawMesh(path=target, up_axis=self._known_up_axis(asset))
 
     def capabilities(self) -> ProviderCapabilities:
         return ProviderCapabilities(
@@ -163,6 +166,20 @@ class LocalFixtureProvider:
         rest = [a for a in self._assets if a not in matched]
         random.Random(seed).shuffle(rest)   # own Random, same seed same order
         return matched + rest
+
+    @staticmethod
+    def _known_up_axis(asset: FixtureAsset) -> str | None:
+        """The up axis dirty.py recorded beside the mesh, if it did.
+
+        A missing or unreadable sidecar means "unknown", which is safe: the
+        asset gate then asks the reviewer instead.
+        """
+        sidecar = asset.raw_mesh.with_suffix(".json")
+        try:
+            up_axis = json.loads(sidecar.read_text(encoding="utf-8")).get("up_axis")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return up_axis if up_axis in UP_AXES else None
 
     def _asset_for_image(self, image: Path) -> FixtureAsset:
         digest = _digest(image)

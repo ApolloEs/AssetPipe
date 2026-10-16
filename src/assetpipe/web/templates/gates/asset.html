@@ -32,6 +32,20 @@
   </div>
 
   <form method="post" action="{{ url_for('gates.decide_asset', part_id=part.id) }}">
+    <fieldset class="up">
+      <legend>Which way is up in this mesh?
+        {% if part.raw_up_axis %}
+          <span class="hint">the generator reports {{ part.raw_up_axis }}; change it if that is wrong</span>
+        {% else %}
+          <span class="hint">the generator does not know: choose before accepting</span>
+        {% endif %}
+      </legend>
+      {% for axis, label in up_choices %}
+      <label><input type="radio" name="up_axis" value="{{ axis }}"
+             {% if axis == part.raw_up_axis %}checked{% endif %}> {{ label }} <span class="mono">{{ axis }}</span></label>
+      {% endfor %}
+    </fieldset>
+
     <label class="field">Reason <span class="hint">required unless accepting</span>
       <textarea name="reason" rows="2"></textarea>
     </label>

@@ -30,6 +30,18 @@ CONCEPT_DECISIONS = ("accept", "regenerate", "kill")
 ASSET_DECISIONS = ("accept", "regenerate", "reject")
 MAX_PROMPT = 2000
 
+# The six choices as they look in the asset gate's viewer. model-viewer shows
+# glTF's +Y as screen-up and looks along -Z, so +X is to the right.
+UP_CHOICES = (
+    ("+Y", "Already upright"),
+    ("-Y", "Upside down"),
+    ("+Z", "Top faces you"),
+    ("-Z", "Top faces away"),
+    ("+X", "Top points right"),
+    ("-X", "Top points left"),
+)
+UP_AXES = tuple(axis for axis, _ in UP_CHOICES)
+
 
 class Refused(Exception):
     """A decision that cannot be applied. The message is shown to the reviewer."""
@@ -215,7 +227,7 @@ def asset_gate() -> str:
         parts = conn.execute(
             text(
                 """
-                SELECT p.id, p.job_id, p.raw_mesh_path, p.raw_tri_count,
+                SELECT p.id, p.job_id, p.raw_mesh_path, p.raw_tri_count, p.raw_up_axis,
                        j.prompt, j.profile, j.declared_size_meters, j.selected_concept_path
                 FROM part_jobs p JOIN jobs j ON j.id = p.job_id
                 WHERE p.status = 'ASSET_REVIEW'
@@ -223,7 +235,7 @@ def asset_gate() -> str:
                 """
             )
         ).all()
-    return render_template("gates/asset.html", parts=parts)
+    return render_template("gates/asset.html", parts=parts, up_choices=UP_CHOICES)
 
 
 @bp.post("/asset/<uuid:part_id>")
@@ -240,7 +252,7 @@ def decide_asset(part_id: UUID) -> Response:
             part = conn.execute(
                 text(
                     """
-                    SELECT job_id, status, raw_mesh_path, raw_tri_count
+                    SELECT job_id, status, raw_mesh_path, raw_tri_count, raw_up_axis
                     FROM part_jobs WHERE id = :id FOR UPDATE
                     """
                 ),
@@ -251,20 +263,35 @@ def decide_asset(part_id: UUID) -> Response:
             if part.status != "ASSET_REVIEW":
                 raise Refused("this asset was already decided")
 
+            subject = {
+                "raw_mesh": part.raw_mesh_path,
+                "raw_tri_count": part.raw_tri_count,
+                "provider_up_axis": part.raw_up_axis,  # None: the provider did not know
+            }
+            up_axis = None
+            if decision == "accept":
+                up_axis = _chosen_up_axis(form, part.raw_up_axis)
+                subject["up_axis"] = up_axis  # what normalize will rotate from
+
             _record(
                 conn, job_id=part.job_id, part_job_id=part_id, gate="asset",
-                decision=decision, reason=reason,
-                subject={"raw_mesh": part.raw_mesh_path, "raw_tri_count": part.raw_tri_count},
+                decision=decision, reason=reason, subject=subject,
             )
             if decision == "accept":
-                _set_part(conn, part_id, "PROCESSING")
+                conn.execute(
+                    text(
+                        "UPDATE part_jobs SET status = 'PROCESSING', raw_up_axis = :up "
+                        "WHERE id = :id"
+                    ),
+                    {"up": up_axis, "id": part_id},
+                )
                 enqueue(conn, NewTask("normalize", part.job_id, part_id))
             elif decision == "regenerate":
                 conn.execute(
                     text(
                         """
                         UPDATE part_jobs SET status = 'GENERATING',
-                               raw_mesh_path = NULL, raw_tri_count = NULL
+                               raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL
                         WHERE id = :id
                         """
                     ),
@@ -292,6 +319,19 @@ def decide_asset(part_id: UUID) -> Response:
     else:
         flash(f"{decision}: recorded", "ok")
     return redirect(url_for("gates.asset_gate"), 303)
+
+
+def _chosen_up_axis(form: ImmutableMultiDict, known: str | None) -> str:
+    """The reviewer's choice wins; otherwise what the provider reported.
+
+    With neither, accepting is refused: normalize must never guess which way is up.
+    """
+    chosen = form.get("up_axis") or known
+    if chosen is None:
+        raise Refused("choose which way is up in this mesh")
+    if chosen not in UP_AXES:
+        raise Refused("unknown up direction")
+    return chosen
 
 
 def _set_part(conn: Connection, part_id: UUID, status: str) -> None:

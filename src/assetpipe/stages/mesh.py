@@ -85,11 +85,18 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
                     UPDATE part_jobs SET
                         raw_mesh_path = :path,
                         raw_tri_count = :triangles,
+                        raw_up_axis = :up_axis,
                         status = 'ASSET_REVIEW'
                     WHERE id = :id AND status = 'GENERATING'
                     """
                 ),
-                {"path": raw_path, "triangles": triangles, "id": ctx.lease.part_job_id},
+                {
+                    "path": raw_path,
+                    "triangles": triangles,
+                    # NULL when the provider does not know: the gate then asks.
+                    "up_axis": raw.up_axis,
+                    "id": ctx.lease.part_job_id,
+                },
             )
             # Recorded even at 0: "measured, and free" differs from "never measured".
             conn.execute(
