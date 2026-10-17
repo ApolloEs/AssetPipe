@@ -1,0 +1,145 @@
+"""Normalize stage: the accepted raw mesh -> a mesh that meets its profile.
+
+Runs blender/normalize.py in Blender as a subprocess (spec: subprocess, never
+`import bpy`, so the project's Python is not pinned to Blender's). Everything
+the script needs goes in a job file in the attempt's workdir; everything it
+produces comes back there, along with a result file.
+
+run_subprocess kills Blender the moment the lease is lost (addendum 3b), and
+the worker then deletes the workdir, so a half-written export never survives.
+
+The turntable is not rendered here but in the catalog stage, so that only
+assets that pass validation pay for a Cycles render.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+from sqlalchemy import Connection, text
+
+from assetpipe.config import PROJECT_ROOT, Settings
+from assetpipe.contract.profile import load_profile
+from assetpipe.queue.tasks import NewTask, Outcome
+from assetpipe.worker.stage import StageContext, run_subprocess
+
+BLENDER_SCRIPT = PROJECT_ROOT / "blender" / "normalize.py"
+# Fixtures take ~15 s; this only catches a Blender that has hung.
+BLENDER_TIMEOUT_SECONDS = 600.0
+
+
+class NormalizeFailed(RuntimeError):
+    """Blender ran but did not produce what the script promises."""
+
+
+def blender_executable(settings: Settings) -> str:
+    """BLENDER_BIN as a path or a name on PATH, or a clear message."""
+    found = shutil.which(settings.blender_bin) or (
+        settings.blender_bin if Path(settings.blender_bin).is_file() else None
+    )
+    if found is None:
+        raise NormalizeFailed(
+            f"Blender not found at {settings.blender_bin!r}: set BLENDER_BIN in .env"
+        )
+    return found
+
+
+def blender_command(blender: str, script: Path, job_file: Path) -> list[str]:
+    return [
+        blender,
+        "--background",
+        "--factory-startup",  # ignore the user's own Blender settings and add-ons
+        "--python-exit-code", "1",  # otherwise a script that raises still exits 0
+        "--python", str(script),
+        "--", str(job_file),
+    ]
+
+
+def normalize(ctx: StageContext) -> Outcome:
+    part_id, job_id = ctx.lease.part_job_id, ctx.lease.job_id
+    with ctx.engine.connect() as conn:
+        part = conn.execute(
+            text(
+                """
+                SELECT p.raw_mesh_path, p.raw_up_axis, j.declared_size_meters, j.profile
+                FROM part_jobs p JOIN jobs j ON j.id = p.job_id
+                WHERE p.id = :id
+                """
+            ),
+            {"id": part_id},
+        ).one()
+
+    if part.raw_up_axis is None:
+        # Only a part accepted before migration 0003 can be here. Never guess:
+        # send it back to the asset gate, where the reviewer chooses.
+        return Outcome(apply=lambda conn: _back_to_review(conn, part_id))
+
+    profile = load_profile(part.profile, ctx.settings.profiles_dir)
+    outputs = {
+        "output_glb": ctx.workdir / "normalized.glb",
+        "output_fbx": ctx.workdir / "normalized.fbx",
+        "result": ctx.workdir / "result.json",
+    }
+    job_file = ctx.workdir / "job.json"
+    job_file.write_text(
+        json.dumps(
+            {
+                "input": str(ctx.absolute(part.raw_mesh_path)),
+                **{key: str(path) for key, path in outputs.items()},
+                "declared_size_meters": part.declared_size_meters,
+                "up_axis": part.raw_up_axis,
+                "profile": profile.to_json(),
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    run_subprocess(
+        blender_command(blender_executable(ctx.settings), BLENDER_SCRIPT, job_file),
+        ctx,
+        log_name="blender",
+        timeout=BLENDER_TIMEOUT_SECONDS,
+    )
+
+    # Exit code 0 is not proof: check the promised outputs actually exist.
+    for path in outputs.values():
+        if not path.is_file() or path.stat().st_size == 0:
+            raise NormalizeFailed(f"Blender exited cleanly but wrote no {path.name}")
+    result = json.loads(outputs["result"].read_text(encoding="utf-8"))
+    ctx.check()
+
+    glb = ctx.relative(outputs["output_glb"])
+    fbx = ctx.relative(outputs["output_fbx"])
+    triangles = int(result["triangles_after"])
+
+    def apply(conn: Connection) -> None:
+        conn.execute(
+            text(
+                """
+                UPDATE part_jobs SET
+                    normalized_glb_path = :glb,
+                    normalized_fbx_path = :fbx,
+                    normalized_tri_count = :triangles
+                WHERE id = :id AND status = 'PROCESSING'
+                """
+            ),
+            {"glb": glb, "fbx": fbx, "triangles": triangles, "id": part_id},
+        )
+
+    # Validate checks the part is still PROCESSING before doing anything.
+    return Outcome(apply=apply, next_tasks=[NewTask("validate", job_id, part_id)])
+
+
+def _back_to_review(conn: Connection, part_id) -> None:
+    conn.execute(
+        text(
+            """
+            UPDATE part_jobs SET status = 'ASSET_REVIEW'
+            WHERE id = :id AND status = 'PROCESSING' AND raw_up_axis IS NULL
+            """
+        ),
+        {"id": part_id},
+    )

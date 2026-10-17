@@ -23,8 +23,10 @@ def build_stages(providers: Mapping[str, Provider]) -> dict[str, Stage]:
     # each stage module imports provider_for from this module
     from assetpipe.stages.concept import make_concept_stage
     from assetpipe.stages.mesh import make_mesh_stage
+    from assetpipe.stages.normalize import normalize
 
     return {
         "concept": make_concept_stage(providers),
         "mesh": make_mesh_stage(providers),
+        "normalize": normalize,  # no provider: from here on the pipeline works on files
     }
