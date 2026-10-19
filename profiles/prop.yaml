@@ -3,6 +3,7 @@
 # (such as the +/-2% size tolerance) live in the contract code
 
 name: prop
+description: Floor-standing solid object (crate, barrel, cannon, chair), up to 20k triangles
 
 up_axis: "+Y"       # the glTF convention
 forward_axis: "+Z"  # the glTF front

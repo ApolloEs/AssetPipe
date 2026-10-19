@@ -13,18 +13,29 @@ import yaml
 
 import assetpipe.contract
 from assetpipe.config import PROJECT_ROOT
-from assetpipe.contract.profile import Profile, ProfileError, load_profile, parse_profile
+from assetpipe.contract.profile import (
+    RELAXABLE,
+    Profile,
+    ProfileError,
+    list_profiles,
+    load_profile,
+    parse_profile,
+)
 
 VALID = {
-    "name": "prop", "up_axis": "+Y", "forward_axis": "+Z", "origin": "base_center",
+    "name": "prop",
+    "description": "Floor-standing solid object (crate, barrel, cannon, chair), up to 20k triangles",
+    "up_axis": "+Y", "forward_axis": "+Z", "origin": "base_center",
     "max_triangles": 20000, "max_texture_size": 2048, "max_file_bytes": 8388608,
 }
 
 
 def test_the_committed_prop_profile_loads() -> None:
     profile = load_profile("prop", PROJECT_ROOT / "profiles")
-    assert profile == Profile(**VALID)
-    assert profile.to_json() == VALID  # what the Blender job file receives
+    assert profile == Profile(**VALID)  # the fingerprint is not part of equality
+    assert profile.relaxed == ()  # a solid prop relaxes nothing
+    # What the Blender job file receives: every setting, but no fingerprint.
+    assert profile.to_json() == {**VALID, "relaxed": []}
 
 
 @pytest.mark.parametrize(
@@ -39,6 +50,12 @@ def test_the_committed_prop_profile_loads() -> None:
         ({"max_triangles": 0}, "max_triangles must be a positive whole number"),
         ({"max_triangles": True}, "max_triangles must be a positive whole number"),
         ({"max_texture_size": 20.5}, "max_texture_size must be a positive whole number"),
+        ({"description": "  "}, "description must be"),
+        ({"relaxed": ["B1"]}, "clause 'B1' cannot be relaxed"),  # size is never negotiable
+        ({"relaxed": ["format"]}, "clause 'format' cannot be relaxed"),
+        ({"relaxed": ["C1", "C1"]}, "relaxed lists a clause twice"),
+        ({"relaxed": "C1"}, "relaxed must be a list"),
+        ({"fingerprint": "sha256:x"}, "unknown setting 'fingerprint'"),  # computed, never written
     ],
 )
 def test_invalid_profiles_are_refused(change: dict, message: str) -> None:
@@ -46,6 +63,28 @@ def test_invalid_profiles_are_refused(change: dict, message: str) -> None:
     data = {k: v for k, v in data.items() if v is not ...}
     with pytest.raises(ProfileError, match=message):
         parse_profile(data, expected_name="prop")
+
+
+def test_the_committed_foliage_profile_relaxes_only_solid_clauses() -> None:
+    foliage = load_profile("foliage", PROJECT_ROOT / "profiles")
+    assert foliage.relaxed == ("C1", "C4")
+    assert set(foliage.relaxed) <= set(RELAXABLE)
+
+
+def test_every_committed_profile_is_listed_and_valid() -> None:
+    profiles = list_profiles(PROJECT_ROOT / "profiles")
+    assert [p.name for p in profiles] == ["foliage", "prop"]
+    assert all(p.description and p.fingerprint.startswith("sha256:") for p in profiles)
+
+
+def test_the_fingerprint_follows_the_files_contents(tmp_path: Path) -> None:
+    source = (PROJECT_ROOT / "profiles" / "prop.yaml").read_text(encoding="utf-8")
+    (tmp_path / "prop.yaml").write_text(source, encoding="utf-8")
+    first = load_profile("prop", tmp_path).fingerprint
+    assert load_profile("prop", tmp_path).fingerprint == first  # stable
+
+    (tmp_path / "prop.yaml").write_text(source.replace("20000", "15000"), encoding="utf-8")
+    assert load_profile("prop", tmp_path).fingerprint != first  # an edit is visible
 
 
 def test_every_problem_is_reported_at_once() -> None:

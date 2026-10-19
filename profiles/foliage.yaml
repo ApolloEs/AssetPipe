@@ -1,0 +1,20 @@
+# Contract profile: vegetation that stands on the ground (trees, bushes, plants).
+# Foliage is built from leaf cards: flat, single-sided planes with a leaf
+# texture, crossed and overlapping. That is correct by design, not a defect,
+# so the clauses that describe a closed solid are relaxed to warnings. They
+# are still measured and recorded; they just do not quarantine.
+
+name: foliage
+description: Trees, bushes and plants built from leaf cards, up to 20k triangles
+
+up_axis: "+Y"        # the glTF convention
+forward_axis: "+Z"   # the glTF front
+origin: base_center  # the base of the trunk sits on the ground
+
+max_triangles: 20000
+max_texture_size: 2048
+max_file_bytes: 8388608  # 8 MiB; exceeding it is a warning, not a failure
+
+relaxed:
+  - C1  # manifold: crossed leaf cards share edges
+  - C4  # winding: single-sided planes have no consistent "outside"

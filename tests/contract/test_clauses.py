@@ -25,7 +25,7 @@ from assetpipe.contract.clauses.provenance import Provenance, f1_provenance_comp
 from assetpipe.contract.profile import Profile
 
 PROFILE = Profile(
-    name="prop", up_axis="+Y", forward_axis="+Z", origin="base_center",
+    name="prop", description="test prop", up_axis="+Y", forward_axis="+Z", origin="base_center",
     max_triangles=20000, max_texture_size=2048, max_file_bytes=8 * 1024 * 1024,
 )
 SIZE = 1.8
@@ -257,6 +257,39 @@ def test_e_clauses_fail_without_uvs(tmp_path: Path) -> None:
     plain = resting_box()  # no texture coordinates at all
     results = results_for(plain, tmp_path)
     assert not results["E1"].passed and not results["E2"].passed
+
+
+# --- profiles that relax clauses ----------------------------------------------------------
+
+
+def test_a_relaxed_clause_is_still_measured_but_does_not_quarantine(tmp_path: Path) -> None:
+    from assetpipe.contract.report import Verdict
+
+    mesh = unwrapped(resting_box())
+    stacked = with_faces(mesh, np.vstack([mesh.faces, mesh.faces[:1]]))  # breaks C1 (and C4)
+    path = write(stacked, tmp_path / "sheet.glb")
+
+    strict = results_for(path, tmp_path)
+    assert strict["C1"].severity == "hard" and not strict["C1"].passed
+
+    foliage = dataclasses.replace(PROFILE, name="foliage", relaxed=("C1", "C4"))
+    relaxed = results_for(path, tmp_path, profile=foliage)
+    assert not relaxed["C1"].passed  # still measured: the failure is on record
+    assert relaxed["C1"].severity == "warning"
+    assert relaxed["C1"].detail["relaxed_by_profile"] == "foliage"
+    assert not Verdict(tuple(relaxed.values())).quarantined
+
+
+def test_a_relaxed_clause_is_a_warning_even_when_it_passes(tmp_path: Path) -> None:
+    """Severity belongs to the clause under this profile, not to one outcome:
+    otherwise the same clause would count as hard on one asset and a warning
+    on the next, and per-clause statistics would mix the two."""
+    foliage = dataclasses.replace(PROFILE, name="foliage", relaxed=("C1", "C4"))
+    results = results_for(unwrapped(resting_box()), tmp_path, profile=foliage)
+    assert results["C1"].passed
+    assert results["C1"].severity == "warning"
+    assert results["C1"].detail["relaxed_by_profile"] == "foliage"
+    assert results["B1"].severity == "hard"  # clauses the profile does not name are untouched
 
 
 # --- the clauses judged from outside the mesh -------------------------------------------

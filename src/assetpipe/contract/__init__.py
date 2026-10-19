@@ -11,12 +11,12 @@ PBR maps (F4) and E4 lightmap UVs (F7).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from assetpipe.contract.asset import LoadedAsset
 from assetpipe.contract.clauses import MESH_CLAUSES
 from assetpipe.contract.profile import Profile
-from assetpipe.contract.report import ClauseResult
+from assetpipe.contract.report import HARD, WARNING, ClauseResult
 
 # Stored with every validation result, so a failure-rate change can be traced
 # to a rule change. Bump it whenever any clause's meaning or threshold moves.
@@ -37,5 +37,16 @@ def check_mesh(asset: LoadedAsset, profile: Profile, expect: Expectation) -> lis
     for clause in MESH_CLAUSES:
         if clause.__name__ == "c6_single_component" and expect.mode != "single":
             continue  # kit parts are allowed to be several pieces
-        results.append(clause(asset, profile, expect))
+        results.append(_relaxed(clause(asset, profile, expect), profile))
     return results
+
+
+def _relaxed(result: ClauseResult, profile: Profile) -> ClauseResult:
+    """A clause the profile relaxes is still measured and recorded, as a warning.
+
+    The detail says who relaxed it, so a dashboard never shows a relaxed
+    failure as though the clause were simply a warning everywhere.
+    """
+    if result.clause not in profile.relaxed or result.severity != HARD:
+        return result
+    return replace(result, severity=WARNING, detail={**result.detail, "relaxed_by_profile": profile.name})

@@ -35,6 +35,7 @@ import bpy
 from mathutils import Matrix, Quaternion, Vector
 
 MERGE_DISTANCE = 1e-6  # metres, after the raw file's unit-box scale
+FLAT_AREA_SHARE = 1e-11  # faces below this share of size^2 are deleted (contract C2: 1e-12)
 DECIMATE_MARGIN = 0.97  # aim a little under the budget: collapse is not exact
 DECIMATE_PASSES = 4
 UV_ANGLE_LIMIT = math.radians(66.0)
@@ -133,6 +134,37 @@ def clean_geometry(obj: bpy.types.Object) -> dict[str, int]:
     bm.free()
     obj.data.update()
     return report
+
+
+def final_cleanup(obj: bpy.types.Object, size: float) -> int:
+    """Decimation leaves paper-thin slivers; remove them at the final scale.
+
+    dissolve_degenerate removes zero-length edges and zero-area faces below
+    the distance given, here a micrometre per metre of asset.
+    Returns how many faces it removed.
+    """
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    before = len(bm.faces)
+    # Merge again at the final scale: the first merge ran on the unit-box mesh,
+    # and decimation brings new near-coincident points.
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=size * MERGE_DISTANCE)
+    bmesh.ops.dissolve_degenerate(bm, dist=size * MERGE_DISTANCE, edges=bm.edges)
+    # dissolve_degenerate only handles short edges. A triangle whose corners
+    # lie on one line has long edges and no area; it covers nothing, so it is
+    # deleted (a zero-width crack at most, which C5 reports as a warning).
+    # Ten times the contract's floor, so rounding never leaves one at the line.
+    flat = [f for f in bm.faces if f.calc_area() <= FLAT_AREA_SHARE * size * size]
+    if flat:
+        bmesh.ops.delete(bm, geom=flat, context="FACES_ONLY")
+    loose = [v for v in bm.verts if not v.link_faces]
+    if loose:
+        bmesh.ops.delete(bm, geom=loose, context="VERTS")
+    removed = before - len(bm.faces)
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+    return removed
 
 
 def decimate(obj: bpy.types.Object, budget: int) -> int:
@@ -261,6 +293,7 @@ def run(job: dict) -> dict:
     orient(obj, job["up_axis"], profile["up_axis"])
     scale_to_size(obj, job["declared_size_meters"])
     place_origin(obj, profile["origin"], axis_vector(profile["up_axis"]))
+    slivers_removed = final_cleanup(obj, job["declared_size_meters"])
     unwrap(obj)
     export(job["output_glb"], job["output_fbx"])
 
@@ -269,6 +302,7 @@ def run(job: dict) -> dict:
         "triangles_before": triangles_before,
         "triangles_after": triangle_count(obj.data),
         "decimate_passes": passes,
+        "slivers_removed": slivers_removed,
         "extent_meters": [round(v, 6) for v in (high - low)],  # Blender axes (Z up)
         **cleaned,
     }

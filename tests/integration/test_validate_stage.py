@@ -136,6 +136,9 @@ def test_a_compliant_asset_records_every_clause_and_moves_on(
         c: r.detail for c, r in recorded.items() if not r.passed
     }
     assert {r.contract_version for r in recorded.values()} == {"1"}
+    # Every row pins the exact version of the profile's rules that judged it.
+    fingerprints = {r.detail["profile_fingerprint"] for r in recorded.values()}
+    assert len(fingerprints) == 1 and fingerprints.pop().startswith("sha256:")
     assert recorded["format"].detail["validator_version"]  # the real tool answered
     assert status(engine, "part_jobs", part_job_id) == "PROCESSING"
     assert queued_stages(engine) == ["optimize"]

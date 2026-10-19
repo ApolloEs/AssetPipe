@@ -1,15 +1,21 @@
 """Contract profiles: the per-category rules normalize enforces and validate checks
 
 Loaded from profiles/<name>.yaml. Both sides read this one definition, so the validator can never disagree
-with normalise about what an asset should be.
+with normalize about what an asset should be.
 
-Never imports bpy: the contract page runs outside blender. The blender script gets these values
+Never imports bpy: the contract package runs outside blender. The blender script gets these values
 as JSON (Profile.to_json), not by importing this module
+
+A profile may relax some hard clauses to warnings ("relaxed"), for kinds of
+asset that are open by design: leaf cards, cloth, flags. Which clauses may be
+relaxed at all is decided here, in code, not by the profile files: otherwise a
+profile could switch the contract off.
 """
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, fields
+import hashlib
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -18,35 +24,60 @@ import yaml
 AXES = ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
 ORIGINS = ("base_center", "bounds_center")
 
+# Geometry clauses that describe a closed solid. A sheet-like asset can be
+# correct without them. Placement, size, budget, format and provenance can
+# never be relaxed by any profile.
+RELAXABLE = ("C1", "C4", "C5", "C6")
+
+# Settings a profile file may leave out, and their defaults.
+OPTIONAL = {"relaxed": ()}
+
 class ProfileError(ValueError):
     """A profile file is missing, malformed or describes an impossible rule"""
 
 @dataclass(frozen=True)
 class Profile:
     name: str
+    description: str  # one line for the interface's profile choice
     up_axis: str
     forward_axis: str
     origin: str
     max_triangles: int
     max_texture_size: int
     max_file_bytes: int
+    relaxed: tuple[str, ...] = ()
+    # A hash of the file's contents, stored with every validation result: if
+    # the file is edited later, old results still say which rules they used.
+    # Not a setting; never written in the file.
+    fingerprint: str = field(default="", compare=False)
 
     def to_json(self) -> dict[str, Any]:
-        """Plain values for theblender jon file"""
-        return asdict(self)
+        """Plain values for the blender job file"""
+        values = asdict(self)
+        values["relaxed"] = list(self.relaxed)
+        del values["fingerprint"]
+        return values
 
 def load_profile(name: str, profiles_dir: Path) -> Profile:
     # A profile name is never a path: "../x" never reaches the disk
     if not name.isidentifier():
         raise ProfileError(f"invalid profile name {name!r}")
-    
+
     path = profiles_dir / f"{name}.yaml"
     if not path.is_file():
         raise ProfileError(f"no profile named {name!r}")
 
+    raw = path.read_bytes()
     # safe_load: plain data only. yaml.load can build arbitrary python objects
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return parse_profile(data, expected_name=name)
+    data = yaml.safe_load(raw.decode("utf-8"))
+    profile = parse_profile(data, expected_name=name)
+    fingerprint = "sha256:" + hashlib.sha256(raw).hexdigest()[:16]
+    return Profile(**{**asdict(profile), "relaxed": profile.relaxed, "fingerprint": fingerprint})
+
+def list_profiles(profiles_dir: Path) -> list[Profile]:
+    """Every valid profile, by name, for the interface. A broken file raises:
+    it should be fixed, not silently left out of the list."""
+    return [load_profile(path.stem, profiles_dir) for path in sorted(profiles_dir.glob("*.yaml"))]
 
 def parse_profile(data: Any, *, expected_name: str) -> Profile:
     """Validate parsed YAML. Collects every problem, then raises once"""
@@ -54,16 +85,21 @@ def parse_profile(data: Any, *, expected_name: str) -> Profile:
         raise ProfileError(f"profile {expected_name!r} must be a mapping of settings")
 
     errors: list[str] = []
-    known = {f.name for f in fields(Profile)}
+    known = {f.name for f in fields(Profile)} - {"fingerprint"}
+    required = known - set(OPTIONAL)
 
     # A typo (max_triangle) would otherwise be ignored and its rule never applied
     for key in sorted(set(data) - known):
         errors.append(f"unknown setting {key!r}")
-    for key in sorted(known -set(data)):
+    for key in sorted(required -set(data)):
         errors.append(f"missing setting {key!r}")
 
     if data.get("name") != expected_name:
         errors.append(f"name must be {expected_name!r}, the file's own name")
+
+    description = data.get("description")
+    if "description" in data and (not isinstance(description, str) or not description.strip()):
+        errors.append("description must be a short line of text")
 
     for key in ("up_axis", "forward_axis"):
         if key in data and data[key] not in AXES:
@@ -82,6 +118,18 @@ def parse_profile(data: Any, *, expected_name: str) -> Profile:
         if key in data and (isinstance(value, bool) or not isinstance(value, int) or value <=0):
             errors.append(f"{key} must be a positive whole number")
 
-    if errors: 
+    relaxed = data.get("relaxed", [])
+    if not isinstance(relaxed, list) or not all(isinstance(c, str) for c in relaxed):
+        errors.append("relaxed must be a list of clause names")
+    else:
+        for clause in relaxed:
+            if clause not in RELAXABLE:
+                errors.append(f"clause {clause!r} cannot be relaxed; only {', '.join(RELAXABLE)} can")
+        if len(set(relaxed)) != len(relaxed):
+            errors.append("relaxed lists a clause twice")
+
+    if errors:
         raise ProfileError(f"profile {expected_name!r}: " + "; ".join(errors))
-    return Profile(**{key: data[key] for key in known})
+    values = {key: data[key] for key in known if key in data}
+    values["relaxed"] = tuple(relaxed)
+    return Profile(**values)

@@ -191,8 +191,12 @@ def test_health_names_what_is_missing(tmp_path: Path) -> None:
 def test_real_fixtures_offer_every_committed_asset(tmp_path: Path) -> None:
     """Needs no generated meshes: concepts come straight from images/."""
     real = PROJECT_ROOT / "fixtures"
-    names = sorted(p.stem for p in (real / "source").glob("*.glb"))
-    assert names, "no source meshes committed"
+    # A fixture is a mesh with a preview of the same name; a mesh without one
+    # (the ship, the truck's cargo) is kept for reference and not served.
+    names = sorted(
+        p.stem for p in (real / "source").glob("*.glb") if (real / "images" / f"{p.stem}.png").exists()
+    )
+    assert names, "no fixtures committed"
 
     concepts = LocalFixtureProvider(real).generate_concepts("x", len(names), seed=0, out_dir=tmp_path)
     served = sorted(c.path.read_bytes() for c in concepts)

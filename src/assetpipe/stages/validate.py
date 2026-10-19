@@ -28,7 +28,7 @@ from assetpipe.contract import CONTRACT_VERSION, Expectation, check_mesh
 from assetpipe.contract.asset import load_asset
 from assetpipe.contract.clauses.format import format_clause
 from assetpipe.contract.clauses.provenance import Provenance, f1_provenance_complete
-from assetpipe.contract.profile import load_profile
+from assetpipe.contract.profile import Profile, load_profile
 from assetpipe.contract.report import ClauseResult, Verdict
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, Outcome
@@ -137,7 +137,7 @@ def make_validate_stage(providers: Mapping[str, Provider]) -> Stage:
         log.info("part %s: %s", part_id, verdict.summary())
 
         def apply(conn: Connection) -> None:
-            _record_results(conn, ctx, profile.name, verdict.results)
+            _record_results(conn, ctx, profile, verdict.results)
             if verdict.quarantined:
                 _quarantine(conn, part_id, job_id)
 
@@ -148,7 +148,7 @@ def make_validate_stage(providers: Mapping[str, Provider]) -> Stage:
 
 
 def _record_results(
-    conn: Connection, ctx: StageContext, profile: str, results: tuple[ClauseResult, ...]
+    conn: Connection, ctx: StageContext, profile: Profile, results: tuple[ClauseResult, ...]
 ) -> None:
     conn.execute(
         text(
@@ -166,8 +166,13 @@ def _record_results(
                 "clause": r.clause,
                 "severity": r.severity,
                 "passed": r.passed,
-                "detail": json.dumps({"title": r.title, **r.detail}, default=_plain),
-                "profile": profile,
+                # The fingerprint pins which version of the profile's rules
+                # judged this: editing the file later does not rewrite history.
+                "detail": json.dumps(
+                    {"title": r.title, "profile_fingerprint": profile.fingerprint, **r.detail},
+                    default=_plain,
+                ),
+                "profile": profile.name,
                 "contract_version": CONTRACT_VERSION,
             }
             for r in results
