@@ -108,6 +108,8 @@ class LocalFixtureProvider:
             multi_view_input=False,
             # One distinct image per asset; more would show duplicates at the gate.
             max_concepts=len(self._assets),
+            # Every fixture is CC0 (fixtures/source/LICENCES.md), so its output is too.
+            output_licence="CC0-1.0",
         )
 
     def health(self) -> HealthStatus:

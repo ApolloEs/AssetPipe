@@ -48,6 +48,9 @@ class ProviderCapabilities:
     poly_target: bool
     multi_view_input: bool
     max_concepts: int
+    # SPDX identifier of the licence the output can ship under ("CC0-1.0").
+    # None means unknown, and an unknown licence fails provenance (F1).
+    output_licence: str | None = None
 
 @dataclass(frozen=True)
 class HealthStatus:

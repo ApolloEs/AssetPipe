@@ -72,11 +72,15 @@ def run_subprocess(
         poll: float = 0.2,
         grace: float = 0.5,
         timeout: float | None = None,
-) -> None:
+        ok_exit_codes: Sequence[int] = (0,),
+) -> int:
     """Run an external tool, killing it as soon as the lease is lost
-    
+
     Output (stdout and stderr together) goes to <workdir>/<log_name>.log
     Raises aborted if the lease is lost, SubprocessFailed on a non-zero exit or timeout
+
+    ok_exit_codes: codes that are an answer, not a failure (a validator exits 1
+    when the file it checked is invalid). Returns the exit code.
     """
     tool = Path(cmd[0]).name
     log_path = ctx.workdir / f"{log_name}.log"
@@ -110,10 +114,11 @@ def run_subprocess(
                 _stop(proc, grace)
             raise
 
-    if proc.returncode != 0:
+    if proc.returncode not in ok_exit_codes:
         raise SubprocessFailed(
             f"{tool} exited with code {proc.returncode}:\n{_tail(log_path)}"
         )
+    return proc.returncode
 
 
 def _stop(proc: subprocess.Popen[bytes], grace: float) -> None:

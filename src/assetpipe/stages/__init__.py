@@ -24,9 +24,11 @@ def build_stages(providers: Mapping[str, Provider]) -> dict[str, Stage]:
     from assetpipe.stages.concept import make_concept_stage
     from assetpipe.stages.mesh import make_mesh_stage
     from assetpipe.stages.normalize import normalize
+    from assetpipe.stages.validate import make_validate_stage
 
     return {
         "concept": make_concept_stage(providers),
         "mesh": make_mesh_stage(providers),
         "normalize": normalize,  # no provider: from here on the pipeline works on files
+        "validate": make_validate_stage(providers),  # only for the output licence
     }
