@@ -1,0 +1,46 @@
+# Asset pipeline
+
+Turns a text prompt into a 3D asset that satisfies a written, machine-checkable
+contract: concept images → human concept gate → mesh → human asset gate →
+normalize (Blender) → validate (the contract) → optimize (gltfpack) → catalog.
+
+Phase 1 runs on a fixture provider: pre-made CC0 assets with the typical
+defects of generator output applied (`fixtures/dirty.py`), so the whole
+pipeline works without a GPU.
+
+## Running with Docker
+
+Requires Docker Desktop. The **first build needs the internet** (it downloads
+Blender 5.2.2, gltfpack 1.3 and glTF-Validator 2.0.0-dev.3.10, each checked
+against a pinned SHA-256). After that, everything runs offline.
+
+```powershell
+copy .env.example .env            # then set POSTGRES_PW (and change ports if taken)
+docker compose up -d              # builds the image the first time, then starts everything
+```
+
+Open http://127.0.0.1:8000 (or your `FLASK_RUN_PORT`). Submit a job:
+
+```powershell
+$body = @{ prompt = "a rusty cannon"; mode = "single"; profile = "prop";
+           declared_size_meters = 1.8; idempotency_key = "try-1" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/assets -ContentType "application/json" -Body $body
+```
+
+Then decide at the concept gate and the asset gate in the browser.
+
+| Command | What it does |
+|---|---|
+| `docker compose up -d --scale worker=3` | run three workers |
+| `docker compose logs -f worker` | follow the workers |
+| `docker compose stop worker` | stop workers gracefully: a running stage finishes first |
+| `docker compose down` | stop everything; the database and files are kept |
+| `docker compose down -v` | stop everything **and delete** the database and files |
+| `docker compose build` | rebuild the image after code changes |
+
+Services: `postgres`; `migrate` (brings the schema to the newest migration, then
+exits); `web` (gunicorn, the API and both gates); `worker` (runs the stages).
+Generated files live in the `storage` volume, served by the web app under `/files/`.
+
+The containers do not use the tool paths or `DATABASE_URL` from `.env`; those
+are for running on this machine without Docker (see `.env.example`).

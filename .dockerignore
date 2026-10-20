@@ -1,0 +1,9 @@
+# Keep the build context small, and never copy secrets or local state into the image.
+.git
+.venv
+.env
+storage
+fixtures/generated
+**/__pycache__
+**/*.pyc
+.pytest_cache

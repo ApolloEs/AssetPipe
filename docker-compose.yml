@@ -1,6 +1,26 @@
-# Local infrastructure. Only postgres for now, web and worker added once the dockerfile exists.
+# The whole pipeline: database, migrations, web app and workers.
+#
+#   docker compose up -d                  start everything (builds the image the first time)
+#   docker compose up -d --scale worker=3 run three workers
+#   docker compose logs -f worker         follow the workers
+#   docker compose down                   stop (data kept)    | down -v also deletes the data
+#
+# Containers do NOT read .env's tool paths or DATABASE_URL: those are for runs
+# on this machine (Windows paths, host port 5434). The values each container
+# needs are set below and baked into the image.
 
 name: assetpipe
+
+x-app: &app
+  image: assetpipe:latest
+  # Built once by the migrate service; web and workers reuse that image.
+  # Never look for it on Docker Hub: it only exists on this machine.
+  pull_policy: never
+  environment:
+    # Inside Docker's network the database is "postgres" on its own port 5432.
+    DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PW}@postgres:5432/${POSTGRES_DB}?connect_timeout=5
+  volumes:
+    - storage:/data/storage
 
 services:
   postgres:
@@ -17,11 +37,45 @@ services:
       # Older versions show one level higher
       - pgdata:/var/lib/postgresql
     healthcheck:
-      # $$ passes a literal $ throguh so the container's own env is used
+      # $$ passes a literal $ through so the container's own env is used
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
       timeout: 3s
       retries: 10
 
+  # One-shot: bring the schema to head, then exit. The worker refuses an
+  # un-migrated database, so web and worker wait for this to succeed.
+  migrate:
+    <<: *app
+    build: .
+    pull_policy: build
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  web:
+    <<: *app
+    command: ["gunicorn", "--workers", "2", "--bind", "0.0.0.0:8000", "assetpipe.web:create_app()"]
+    restart: unless-stopped
+    ports:
+      - "${FLASK_RUN_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "assetpipe.worker"]
+    restart: unless-stopped
+    # The first SIGTERM finishes the running stage (normalize ~15 s, catalog
+    # ~10 s); Docker would otherwise kill it after 10 s.
+    stop_grace_period: 2m
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
 volumes:
   pgdata:
+  storage:
