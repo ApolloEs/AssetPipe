@@ -21,6 +21,7 @@ def build_stages(providers: Mapping[str, Provider]) -> dict[str, Stage]:
     A worker claims only these, so a task for a stage not written yet awaits in the queue instead of failing
     """
     # each stage module imports provider_for from this module
+    from assetpipe.stages.catalog import make_catalog_stage
     from assetpipe.stages.concept import make_concept_stage
     from assetpipe.stages.mesh import make_mesh_stage
     from assetpipe.stages.normalize import normalize
@@ -33,4 +34,5 @@ def build_stages(providers: Mapping[str, Provider]) -> dict[str, Stage]:
         "normalize": normalize,  # no provider: from here on the pipeline works on files
         "validate": make_validate_stage(providers),  # only for the output licence
         "optimize": optimize,
+        "catalog": make_catalog_stage(providers),  # only for the output licence
     }
