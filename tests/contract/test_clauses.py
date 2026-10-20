@@ -326,3 +326,45 @@ def test_f1_incomplete_provenance(change: dict, missing: str) -> None:
     assert f1_provenance_complete(COMPLETE).passed
     result = f1_provenance_complete(dataclasses.replace(COMPLETE, **change))
     assert not result.passed and missing in result.detail["missing"]
+
+
+# --- the optimized file (after gltfpack) ------------------------------------------------
+
+
+def optimized_gltf(index_counts: list[int], mode: int | None = None) -> dict:
+    """A glTF JSON skeleton: one node, one mesh, a primitive per index count."""
+    primitives = []
+    for i, _ in enumerate(index_counts):
+        primitive = {"attributes": {"POSITION": len(index_counts) + i}, "indices": i}
+        if mode is not None:
+            primitive["mode"] = mode
+        primitives.append(primitive)
+    accessors = [{"count": n} for n in index_counts] + [{"count": 3} for _ in index_counts]
+    return {"nodes": [{"mesh": 0, "scale": [0.001] * 3}], "meshes": [{"primitives": primitives}], "accessors": accessors}
+
+
+def test_p1_same_triangle_count_passes() -> None:
+    from assetpipe.contract.clauses.optimized import p1_triangles_preserved
+
+    result = p1_triangles_preserved(optimized_gltf([30, 6]), normalized_triangles=12)
+    assert result.passed and result.detail["optimized"] == 12
+
+
+def test_p1_a_lost_triangle_fails() -> None:
+    from assetpipe.contract.clauses.optimized import p1_triangles_preserved
+
+    result = p1_triangles_preserved(optimized_gltf([33]), normalized_triangles=12)
+    assert not result.passed and result.detail == {"optimized": 11, "normalized": 12}
+
+
+def test_p1_a_non_triangle_primitive_fails_with_a_reason() -> None:
+    from assetpipe.contract.clauses.optimized import p1_triangles_preserved
+
+    result = p1_triangles_preserved(optimized_gltf([36], mode=1), normalized_triangles=12)  # lines
+    assert not result.passed and "not a triangle list" in result.detail["reason"]
+
+
+def test_p1_an_unreadable_file_fails() -> None:
+    from assetpipe.contract.clauses.optimized import p1_triangles_preserved
+
+    assert not p1_triangles_preserved({}, normalized_triangles=12).passed

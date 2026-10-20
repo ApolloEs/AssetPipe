@@ -108,6 +108,13 @@ def load_asset(path: Path) -> LoadedAsset:
     )
 
 
+def read_gltf_json(path: Path) -> dict[str, Any]:
+    """Just the JSON chunk of a GLB: structure and counts, without decoding any
+    mesh data (which may be quantized or compressed)."""
+    gltf, _binary = _glb_chunks(path.read_bytes())
+    return gltf
+
+
 def _glb_chunks(data: bytes) -> tuple[dict[str, Any], bytes]:
     magic, _version, _length = struct.unpack_from("<4sII", data, 0)
     if magic != b"glTF":

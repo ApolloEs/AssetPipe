@@ -1,0 +1,125 @@
+"""Optimize stage: the validated mesh -> a smaller, faster file for engines.
+
+Runs gltfpack (spec stage 8) as a lease-aware subprocess: vertex-cache
+optimisation and attribute quantisation (KHR_mesh_quantization), emitting
+standard glTF any compliant loader reads. Then, per addendum 7, Khronos
+glTF-Validator checks the optimized file again, format only, and P1 checks
+that no triangle was lost.
+
+Why format only: quantization stores positions as integers and puts the
+de-quantizing scale and offset on the node, so the mesh contract's A4
+("transforms applied") would fail here by design. The full contract already
+judged the normalized file; this file is judged on what optimization could
+have broken.
+
+A failed check quarantines the part, exactly as in validate: it is a verdict
+about this output, not a crashed tool.
+
+Deliberately off in Phase 1:
+- meshopt compression (gltfpack -cc): much smaller files, but glTF-Validator
+  cannot read them, so they could not be verified. Planned as an interface
+  option for users who must meet a file-size limit: an extra, separately
+  labelled download, with this validated file staying the canonical one.
+- KTX2 textures (-tc): waits for the texture decision (F5), and the validator
+  cannot check KHR_texture_basisu either.
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+import struct
+from pathlib import Path
+
+from sqlalchemy import Connection, text
+
+from assetpipe.config import Settings
+from assetpipe.contract.asset import read_gltf_json
+from assetpipe.contract.clauses.format import format_clause
+from assetpipe.contract.clauses.optimized import p1_triangles_preserved
+from assetpipe.contract.profile import load_profile
+from assetpipe.contract.report import Verdict
+from assetpipe.queue.tasks import NewTask, Outcome
+from assetpipe.stages.verdict import quarantine, record_results, run_gltf_validator
+from assetpipe.worker.stage import StageContext, run_subprocess
+
+log = logging.getLogger(__name__)
+
+GLTFPACK_TIMEOUT_SECONDS = 120.0
+
+
+class OptimizeFailed(RuntimeError):
+    """gltfpack could not be run, or ran without producing its file."""
+
+
+def gltfpack_executable(settings: Settings) -> str:
+    found = shutil.which(settings.gltfpack_bin) or (
+        settings.gltfpack_bin if Path(settings.gltfpack_bin).is_file() else None
+    )
+    if found is None:
+        raise OptimizeFailed(f"gltfpack not found at {settings.gltfpack_bin!r}: set GLTFPACK_BIN in .env")
+    return found
+
+
+def gltfpack_command(gltfpack: str, source: Path, output: Path) -> list[str]:
+    # Defaults on purpose: quantization on; no -cc (compression), no -tc
+    # (KTX2 textures), no -si (simplification, which would change the count).
+    return [gltfpack, "-i", str(source), "-o", str(output), "-v"]
+
+
+def optimize(ctx: StageContext) -> Outcome:
+    part_id, job_id = ctx.lease.part_job_id, ctx.lease.job_id
+    with ctx.engine.connect() as conn:
+        part = conn.execute(
+            text(
+                """
+                SELECT p.status, p.normalized_glb_path, p.normalized_tri_count, j.profile
+                FROM part_jobs p JOIN jobs j ON j.id = p.job_id
+                WHERE p.id = :id
+                """
+            ),
+            {"id": part_id},
+        ).one()
+
+    if part.status != "PROCESSING" or part.normalized_glb_path is None:
+        return Outcome()  # stopped or rejected meanwhile: nothing to optimize
+
+    profile = load_profile(part.profile, ctx.settings.profiles_dir)
+    output = ctx.workdir / "optimized.glb"
+    run_subprocess(
+        gltfpack_command(gltfpack_executable(ctx.settings), ctx.absolute(part.normalized_glb_path), output),
+        ctx,
+        log_name="gltfpack",
+        timeout=GLTFPACK_TIMEOUT_SECONDS,
+    )
+    # Exit code 0 is not proof: check the promised file actually exists.
+    if not output.is_file() or output.stat().st_size == 0:
+        raise OptimizeFailed("gltfpack exited cleanly but wrote no optimized.glb")
+    ctx.check()
+
+    results = [format_clause(run_gltf_validator(ctx, output))]
+    try:
+        gltf = read_gltf_json(output)
+    except (ValueError, KeyError, struct.error) as exc:
+        gltf = {}  # unreadable: the format clause has already said why
+        log.warning("part %s: optimized file unreadable: %s", part_id, exc)
+    results.append(p1_triangles_preserved(gltf, part.normalized_tri_count))
+    verdict = Verdict(tuple(results))
+    log.info("part %s optimized: %s", part_id, verdict.summary())
+    optimized = ctx.relative(output)
+
+    def apply(conn: Connection) -> None:
+        record_results(conn, ctx, profile, verdict.results)
+        if verdict.quarantined:
+            quarantine(conn, part_id, job_id)
+            return
+        conn.execute(
+            text(
+                "UPDATE part_jobs SET optimized_glb_path = :path "
+                "WHERE id = :id AND status = 'PROCESSING'"
+            ),
+            {"path": optimized, "id": part_id},
+        )
+
+    next_tasks = [] if verdict.quarantined else [NewTask("catalog", job_id, part_id)]
+    return Outcome(apply=apply, next_tasks=next_tasks)
