@@ -60,7 +60,27 @@ def rebuild(
 def load_parts(path: Path) -> list[trimesh.Trimesh]:
     """Every mesh in the file, with its node transform baked in"""
     scene = trimesh.load(path, force="scene")   # also loads Textures/ beside the file
-    return scene.dump(concatenate=False)
+    parts = scene.dump(concatenate=False)
+    keep_unlit_as_plain(path, parts)
+    return parts
+
+def keep_unlit_as_plain(path: Path, parts: list[trimesh.Trimesh]) -> None:
+    """Not a defect: undo a loss trimesh would otherwise cause.
+
+    Several Kenney materials are KHR_materials_unlit (flat colour, no metal).
+    trimesh drops that extension and writes no metallicFactor, and glTF's
+    default metallic is 1, so the material would turn into chrome. A rough,
+    non-metal surface is the PBR material closest to unlit.
+    """
+    data = path.read_bytes()
+    length = int.from_bytes(data[12:16], "little")
+    materials = json.loads(data[20 : 20 + length]).get("materials", [])
+    unlit = {m.get("name") for m in materials if "KHR_materials_unlit" in m.get("extensions", {})}
+    for part in parts:
+        material = getattr(part.visual, "material", None)
+        if material is not None and getattr(material, "name", None) in unlit:
+            material.metallicFactor = 0.0
+            material.roughnessFactor = 1.0
 
 def inflate(parts: list[trimesh.Trimesh]) -> list[trimesh.Trimesh]:
     """Defect: far too many triangles. subdivide every part until over target"""

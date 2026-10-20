@@ -27,6 +27,7 @@ VALID = {
     "description": "Floor-standing solid object (crate, barrel, cannon, chair), up to 20k triangles",
     "up_axis": "+Y", "forward_axis": "+Z", "origin": "base_center",
     "max_triangles": 20000, "max_texture_size": 2048, "max_file_bytes": 8388608,
+    "texture_size": 1024,
 }
 
 
@@ -56,6 +57,9 @@ def test_the_committed_prop_profile_loads() -> None:
         ({"relaxed": ["C1", "C1"]}, "relaxed lists a clause twice"),
         ({"relaxed": "C1"}, "relaxed must be a list"),
         ({"fingerprint": "sha256:x"}, "unknown setting 'fingerprint'"),  # computed, never written
+        ({"texture_size": 1000}, "texture_size must be a power of two"),
+        ({"texture_size": 4096}, "texture_size must not exceed max_texture_size"),
+        ({"texture_size": 0}, "texture_size must be a positive whole number"),
     ],
 )
 def test_invalid_profiles_are_refused(change: dict, message: str) -> None:
@@ -63,6 +67,11 @@ def test_invalid_profiles_are_refused(change: dict, message: str) -> None:
     data = {k: v for k, v in data.items() if v is not ...}
     with pytest.raises(ProfileError, match=message):
         parse_profile(data, expected_name="prop")
+
+
+def test_texture_size_defaults_when_left_out() -> None:
+    data = {k: v for k, v in VALID.items() if k != "texture_size"}
+    assert parse_profile(data, expected_name="prop").texture_size == 1024
 
 
 def test_the_committed_foliage_profile_relaxes_only_solid_clauses() -> None:

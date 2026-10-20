@@ -5,8 +5,7 @@ Mechanical properties only; aesthetic judgement lives at the human gates.
 Never imports bpy (addendum 4): it runs in the project's own Python, and
 tests/unit/test_profile.py enforces that.
 
-Open, not checked in Phase 1: A3 forward axis (no reliable signal yet), E3
-PBR maps (F4) and E4 lightmap UVs (F7).
+Open, not checked yet: A3 forward axis (no reliable signal yet).
 """
 
 from __future__ import annotations
@@ -20,7 +19,8 @@ from assetpipe.contract.report import HARD, WARNING, ClauseResult
 
 # Stored with every validation result, so a failure-rate change can be traced
 # to a rule change. Bump it whenever any clause's meaning or threshold moves.
-CONTRACT_VERSION = "1"
+# 2: E3 (required PBR maps) and E4 (lightmap UVs) added.
+CONTRACT_VERSION = "2"
 
 
 @dataclass(frozen=True)

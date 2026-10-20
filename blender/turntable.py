@@ -1,4 +1,4 @@
-"""Render an untextured turntable of a finished asset. Runs inside Blender only:
+"""Render a turntable of a finished asset. Runs inside Blender only:
 
     blender --background --factory-startup --python-exit-code 1 \
             --python blender/turntable.py -- job.json
@@ -13,10 +13,10 @@ job.json, written by stages/catalog.py:
       "samples": 32                Cycles samples per pixel (denoised)
     }
 
-Untextured on purpose: texture handling (F5) is still open, so the turntable
-shows the shape in a neutral clay material. Cycles on the CPU (addendum 5):
-no GPU is needed anywhere in Phase 1. Transparent background, so the catalog
-page can show it on any colour.
+Rendered with the asset's own baked materials, so the catalog shows what the
+download contains and a bad bake is visible at a glance. Cycles on the CPU
+(addendum 5): no GPU is needed anywhere in Phase 1. Transparent background,
+so the catalog page can show it on any colour.
 """
 
 from __future__ import annotations
@@ -32,7 +32,6 @@ from mathutils import Vector
 ELEVATION = math.radians(25.0)  # a three-quarter view from slightly above
 FIELD_OF_VIEW = math.radians(40.0)
 FRAMING_MARGIN = 1.15  # room around the asset so it never touches the edge
-CLAY = (0.62, 0.62, 0.60, 1.0)
 
 
 def import_asset(path: str) -> None:
@@ -73,12 +72,7 @@ def setup_look(samples: int, size: int) -> None:
     scene.render.image_settings.file_format = "PNG"
     scene.render.image_settings.color_mode = "RGBA"
 
-    clay = bpy.data.materials.new("clay")
-    clay.use_nodes = True
-    clay.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = CLAY
-    clay.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.6
-    bpy.context.view_layer.material_override = clay
-
+    # No material override: the asset is shown in the materials it ships with.
     world = bpy.data.worlds.new("studio")
     world.use_nodes = True
     world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.8, 0.8, 0.82, 1.0)

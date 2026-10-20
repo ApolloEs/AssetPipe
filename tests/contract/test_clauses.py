@@ -9,6 +9,8 @@ thing, and the clause that guards that thing must catch it.
 from __future__ import annotations
 
 import dataclasses
+import json
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -36,30 +38,73 @@ EXTENTS = (SIZE, 1.0, 0.6)  # x, y (up), z
 # --- building golden meshes ---------------------------------------------------------
 
 
-def unwrapped(mesh: trimesh.Trimesh, cells_shared: int = 0) -> trimesh.Trimesh:
-    """Give every triangle its own vertices and its own cell of a UV grid.
+ALL_MAPS = ("base_color", "metallic_roughness", "normal")
+
+
+def grid_uv(face_count: int, cells_shared: int = 0) -> np.ndarray:
+    """Every triangle in its own cell of a UV grid, three vertices each.
 
     cells_shared > 0 puts that many triangles into cell 0 as well: the
     overlapping-islands defect.
     """
-    flat = mesh.faces
-    vertices = mesh.vertices[flat].reshape(-1, 3)
-    normals = np.repeat(mesh.face_normals, 3, axis=0)
-    faces = np.arange(len(vertices)).reshape(-1, 3)
-    grid = int(np.ceil(np.sqrt(len(faces))))
+    grid = int(np.ceil(np.sqrt(face_count)))
     cell = 1.0 / grid
     corners = np.array([[0.1, 0.1], [0.9, 0.1], [0.1, 0.9]]) * cell
-    uv = np.empty((len(vertices), 2))
-    for i in range(len(faces)):
+    uv = np.empty((3 * face_count, 2))
+    for i in range(face_count):
         slot = 0 if i < cells_shared else i
         origin = np.array([slot % grid, slot // grid]) * cell
         uv[3 * i : 3 * i + 3] = origin + corners
-    texture = Image.new("RGB", (256, 256), (180, 120, 60))
+    return uv
+
+
+def pbr_material(maps=ALL_MAPS) -> PBRMaterial:
+    """What normalize's bake produces: the maps F4 requires, as small images."""
+    images = {
+        "base_color": ("baseColorTexture", Image.new("RGB", (256, 256), (180, 120, 60))),
+        "metallic_roughness": ("metallicRoughnessTexture", Image.new("RGB", (256, 256), (255, 140, 0))),
+        "normal": ("normalTexture", Image.new("RGB", (256, 256), (128, 128, 255))),
+    }
+    return PBRMaterial(name="baked", **dict(images[m] for m in maps))
+
+
+def unwrapped(mesh: trimesh.Trimesh, cells_shared: int = 0, maps=ALL_MAPS) -> trimesh.Trimesh:
+    """Give every triangle its own vertices and its own cell of a UV grid."""
+    vertices = mesh.vertices[mesh.faces].reshape(-1, 3)
+    normals = np.repeat(mesh.face_normals, 3, axis=0)
+    faces = np.arange(len(vertices)).reshape(-1, 3)
     return trimesh.Trimesh(
         vertices=vertices, faces=faces, vertex_normals=normals,
-        visual=TextureVisuals(uv=uv, material=PBRMaterial(baseColorTexture=texture)),
+        visual=TextureVisuals(uv=grid_uv(len(faces), cells_shared), material=pbr_material(maps)),
         process=False,
     )
+
+
+def with_lightmap_uv(glb: bytes, uv: np.ndarray) -> bytes:
+    """Add TEXCOORD_1 to the first primitive. trimesh cannot write a second UV set.
+
+    Appends a float VEC2 accessor to the binary chunk and rebuilds the GLB.
+    """
+    json_length = struct.unpack_from("<I", glb, 12)[0]
+    gltf = json.loads(glb[20 : 20 + json_length])
+    bin_start = 20 + json_length
+    bin_length = struct.unpack_from("<I", glb, bin_start)[0]
+    binary = bytearray(glb[bin_start + 8 : bin_start + 8 + bin_length])
+
+    offset = len(binary)
+    data = np.ascontiguousarray(uv, dtype="<f4").tobytes()
+    binary += data + b"\0" * (-len(data) % 4)
+    gltf["bufferViews"].append({"buffer": 0, "byteOffset": offset, "byteLength": len(data)})
+    gltf["accessors"].append(
+        {"bufferView": len(gltf["bufferViews"]) - 1, "componentType": 5126, "count": len(uv), "type": "VEC2"}
+    )
+    gltf["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = len(gltf["accessors"]) - 1
+    gltf["buffers"][0]["byteLength"] = len(binary)
+
+    text = json.dumps(gltf).encode()
+    text += b" " * (-len(text) % 4)
+    body = struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(binary), b"BIN\0") + binary
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body
 
 
 def resting_box(extents=EXTENTS) -> trimesh.Trimesh:
@@ -69,10 +114,26 @@ def resting_box(extents=EXTENTS) -> trimesh.Trimesh:
     return box
 
 
-def write(mesh: trimesh.Trimesh, path: Path, node_transform: np.ndarray | None = None) -> Path:
+SAME_AS_UV0 = "same as UV0"
+
+
+def write(
+    mesh: trimesh.Trimesh,
+    path: Path,
+    node_transform: np.ndarray | None = None,
+    lightmap: np.ndarray | str | None = SAME_AS_UV0,
+) -> Path:
+    """Write a GLB. Its lightmap UVs copy UV0 (valid by construction) unless
+    given, or are left out with lightmap=None or when the mesh has no UVs."""
     scene = trimesh.Scene()
     scene.add_geometry(mesh, node_name="asset", geom_name="asset", transform=node_transform)
-    path.write_bytes(scene.export(file_type="glb"))
+    glb = scene.export(file_type="glb")
+    uv = getattr(mesh.visual, "uv", None)
+    if isinstance(lightmap, str):
+        lightmap = uv
+    if lightmap is not None:
+        glb = with_lightmap_uv(glb, lightmap)
+    path.write_bytes(glb)
     return path
 
 
@@ -96,7 +157,7 @@ def test_the_golden_mesh_passes_every_clause(tmp_path: Path) -> None:
     failed = {c: r.detail for c, r in results.items() if not r.passed}
     assert failed == {}
     expected = {"A1", "A2", "A2h", "A4", "B1", "C1", "C2", "C3", "C4", "C5", "C6",
-                "D1", "D2", "D3", "E1", "E2"}
+                "D1", "D2", "D3", "E1", "E2", "E3", "E4"}
     assert set(results) == expected
 
 
@@ -254,9 +315,71 @@ def test_e2_islands_that_only_touch_pass(tmp_path: Path) -> None:
 
 
 def test_e_clauses_fail_without_uvs(tmp_path: Path) -> None:
-    plain = resting_box()  # no texture coordinates at all
+    plain = resting_box()  # no texture coordinates, no material
     results = results_for(plain, tmp_path)
     assert not results["E1"].passed and not results["E2"].passed
+    assert results["E3"].detail["missing"] == {"(no material)": list(ALL_MAPS)}
+    assert not results["E4"].passed
+
+
+@pytest.mark.parametrize("lacking", ALL_MAPS)
+def test_e3_each_missing_map_is_named(tmp_path: Path, lacking: str) -> None:
+    mesh = unwrapped(resting_box(), maps=tuple(m for m in ALL_MAPS if m != lacking))
+    result = results_for(mesh, tmp_path)["E3"]
+    assert not result.passed and result.severity == "hard"
+    assert result.detail["missing"] == {"baked": [lacking]}
+
+
+def test_e3_reads_the_json_alone() -> None:
+    """Optimize re-runs E3 on packed files whose mesh data it cannot decode."""
+    from assetpipe.contract.clauses.texturing import required_maps_clause
+
+    gltf = {
+        "meshes": [{"primitives": [{"attributes": {}, "material": 0}]}],
+        "materials": [{"name": "m", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0},
+                                                              "metallicRoughnessTexture": {"index": 0}},
+                       "normalTexture": {"index": 1}}],
+        "textures": [{"source": 0}, {"source": 1}],
+        "images": [{"bufferView": 0}, {"uri": "normal.png"}],  # the normal map is outside the file
+    }
+    result = required_maps_clause(gltf)
+    assert not result.passed and result.detail["missing"] == {"m": ["normal"]}
+    # An unreadable file reaches E3 as {}: nothing to judge must not pass.
+    assert not required_maps_clause({}).passed
+
+
+def test_e4_no_lightmap_uvs_is_only_a_warning(tmp_path: Path) -> None:
+    path = write(unwrapped(resting_box()), tmp_path / "a.glb", lightmap=None)
+    result = results_for(path, tmp_path)["E4"]
+    assert not result.passed and result.severity == "warning"
+    assert result.detail["reason"] == "no TEXCOORD_1"
+
+
+def test_e4_overlapping_lightmap_uvs(tmp_path: Path) -> None:
+    mesh = unwrapped(resting_box())
+    path = write(mesh, tmp_path / "a.glb", lightmap=grid_uv(len(mesh.faces), cells_shared=4))
+    results = results_for(path, tmp_path)
+    assert not results["E4"].passed and results["E4"].detail["overlap_share"] > 0.001
+    assert results["E2"].passed  # the texture UVs are untouched
+
+
+def test_e4_lightmap_uvs_outside_the_unit_square(tmp_path: Path) -> None:
+    mesh = unwrapped(resting_box())
+    outside = grid_uv(len(mesh.faces)) + 0.5
+    assert not results_for(write(mesh, tmp_path / "a.glb", lightmap=outside), tmp_path)["E4"].passed
+
+
+def test_read_accessor_honours_stride_and_normalization() -> None:
+    from assetpipe.contract.asset import read_accessor
+
+    # Two interleaved VEC2 of normalized uint16, 8 bytes apart (4 bytes of padding each).
+    binary = struct.pack("<HHxxxxHHxxxx", 0, 65535, 32768, 16384)
+    gltf = {
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(binary), "byteStride": 8}],
+        "accessors": [{"bufferView": 0, "componentType": 5123, "normalized": True, "count": 2, "type": "VEC2"}],
+    }
+    values = read_accessor(gltf, binary, 0)
+    assert values == pytest.approx(np.array([[0, 1], [32768 / 65535, 16384 / 65535]]))
 
 
 # --- profiles that relax clauses ----------------------------------------------------------

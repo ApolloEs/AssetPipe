@@ -15,6 +15,7 @@ assets that pass validation pay for a Cycles render.
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 from pathlib import Path
 
@@ -24,6 +25,8 @@ from assetpipe.config import PROJECT_ROOT, Settings
 from assetpipe.contract.profile import load_profile
 from assetpipe.queue.tasks import NewTask, Outcome
 from assetpipe.worker.stage import StageContext, run_subprocess
+
+log = logging.getLogger(__name__)
 
 BLENDER_SCRIPT = PROJECT_ROOT / "blender" / "normalize.py"
 # Fixtures take ~15 s; this only catches a Blender that has hung.
@@ -114,6 +117,12 @@ def normalize(ctx: StageContext) -> Outcome:
     glb = ctx.relative(outputs["output_glb"])
     fbx = ctx.relative(outputs["output_fbx"])
     triangles = int(result["triangles_after"])
+    bake = result.get("bake", {})
+    log.info(
+        "part %s normalized: %s -> %s triangles; baked %spx%s in %ss",
+        part_id, result.get("triangles_before"), triangles, bake.get("size"),
+        " with alpha" if bake.get("alpha") else "", round(sum(bake.get("seconds", {}).values()), 1),
+    )
 
     def apply(conn: Connection) -> None:
         conn.execute(

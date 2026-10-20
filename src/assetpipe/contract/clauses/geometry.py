@@ -65,21 +65,26 @@ def c2_no_degenerate_faces(asset: LoadedAsset, profile: Profile, expect) -> Clau
 def c3_no_duplicate_vertices(asset: LoadedAsset, profile: Profile, expect) -> ClauseResult:
     """Two vertices are duplicates only if every stored attribute is identical.
 
-    glTF must repeat a position wherever the normal or UV differs (every UV
-    seam), so position alone would fail every textured asset. Compared
-    exactly, as stored: an unmerged copy is bit-identical, while vertices
-    whose normals differ in the fifth decimal are genuinely distinct.
+    glTF must repeat a position wherever any attribute differs (every UV
+    seam, lightmap seam, tangent change), so position alone would fail every
+    textured asset. Compared exactly, as stored: an unmerged copy is
+    bit-identical, while vertices whose normals differ in the fifth decimal
+    are genuinely distinct.
+
+    The attributes read from the glTF itself (lightmap UVs, tangents) join
+    only when they line up with trimesh's vertices one for one.
     """
-    columns = [asset.vertices]
-    if asset.normals is not None:
-        columns.append(asset.normals)
-    if asset.uv is not None:
-        columns.append(asset.uv)
-    rows = np.hstack(columns)
+    named = [
+        ("position", asset.vertices), ("normal", asset.normals), ("uv", asset.uv),
+        ("lightmap_uv", asset.lightmap_uv), ("tangent", asset.tangents),
+    ]
+    compared = [(name, values) for name, values in named
+                if values is not None and len(values) == len(asset.vertices)]
+    rows = np.hstack([values for _, values in compared])
     duplicates = len(rows) - len(np.unique(rows, axis=0))
     return ClauseResult(
         "C3", "no duplicate vertices", HARD, duplicates == 0,
-        {"duplicate_vertices": int(duplicates), "compared": ["position", "normal", "uv"][: len(columns)]},
+        {"duplicate_vertices": int(duplicates), "compared": [name for name, _ in compared]},
     )
 
 

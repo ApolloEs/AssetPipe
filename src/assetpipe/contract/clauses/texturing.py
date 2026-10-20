@@ -1,5 +1,8 @@
-"""Group E: texturing. E1 and E2 in Phase 1; E3 (PBR maps, F4) and E4
-(lightmap UVs, F7) stay open until those decisions are made.
+"""Group E: texturing.
+
+E1/E2 judge the texture UVs (TEXCOORD_0), E3 the material's maps, E4 the
+lightmap UVs (TEXCOORD_1). Normalize bakes every asset onto fresh UVs, so a
+failure here is a normalize bug, never the generator's.
 
 UV islands are found on the vertices as stored: glTF splits a vertex at every
 UV seam, so triangles sharing a stored vertex are exactly the triangles that
@@ -8,11 +11,13 @@ touch in UV space.
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from assetpipe.contract.asset import LoadedAsset
 from assetpipe.contract.profile import Profile
-from assetpipe.contract.report import HARD, ClauseResult
+from assetpipe.contract.report import HARD, WARNING, ClauseResult
 
 UV_EPSILON = 1e-6
 # E2 draws every UV triangle onto a grid this many texels square.
@@ -22,16 +27,20 @@ OVERLAP_RESOLUTION = 1024
 # not derived: the golden meshes are what keep it honest.
 OVERLAP_LIMIT = 0.001
 
+# F4: what every shipped material carries. The same for every asset, so it
+# lives here and not in the profiles.
+REQUIRED_MAPS = (
+    ("base_color", ("pbrMetallicRoughness", "baseColorTexture")),
+    ("metallic_roughness", ("pbrMetallicRoughness", "metallicRoughnessTexture")),
+    ("normal", ("normalTexture",)),
+)
+
 
 def e1_uvs_in_unit_square(asset: LoadedAsset, profile: Profile, expect) -> ClauseResult:
     if asset.uv is None:
         return ClauseResult("E1", "UVs within 0-1", HARD, False, {"reason": "no UV coordinates"})
-    low, high = asset.uv.min(axis=0), asset.uv.max(axis=0)
-    inside = bool(low.min() >= -UV_EPSILON and high.max() <= 1 + UV_EPSILON)
-    return ClauseResult(
-        "E1", "UVs within 0-1", HARD, inside,
-        {"min": [round(float(v), 6) for v in low], "max": [round(float(v), 6) for v in high]},
-    )
+    inside, detail = _within_unit_square(asset.uv)
+    return ClauseResult("E1", "UVs within 0-1", HARD, inside, detail)
 
 
 def e2_no_overlapping_islands(asset: LoadedAsset, profile: Profile, expect) -> ClauseResult:
@@ -41,11 +50,46 @@ def e2_no_overlapping_islands(asset: LoadedAsset, profile: Profile, expect) -> C
     """
     if asset.uv is None:
         return ClauseResult("E2", "no overlapping UV islands", HARD, False, {"reason": "no UV coordinates"})
+    detail = overlap_detail(asset.uv, asset.faces)
+    return ClauseResult(
+        "E2", "no overlapping UV islands", HARD, detail["overlap_share"] <= OVERLAP_LIMIT, detail
+    )
 
-    islands = _island_of_each_face(len(asset.uv), asset.faces)
+
+def e3_required_maps(asset: LoadedAsset, profile: Profile, expect) -> ClauseResult:
+    return required_maps_clause(asset.gltf)
+
+
+def required_maps_clause(gltf: dict[str, Any]) -> ClauseResult:
+    """Every material in use has every required map, embedded in the file.
+
+    Reads the glTF JSON only, so optimize can re-run it on packed output whose
+    mesh data is quantized.
+    """
+    missing = _missing_maps(gltf)
+    return ClauseResult(
+        "E3", "required PBR maps present", HARD, not missing,
+        {"required": [name for name, _ in REQUIRED_MAPS], "missing": missing},
+    )
+
+
+def e4_lightmap_uvs(asset: LoadedAsset, profile: Profile, expect) -> ClauseResult:
+    """A second UV set for baked lighting: present, inside 0-1, not overlapping."""
+    title = "lightmap UVs present (TEXCOORD_1)"
+    if asset.lightmap_uv is None:
+        return ClauseResult("E4", title, WARNING, False, {"reason": "no TEXCOORD_1"})
+    inside, bounds = _within_unit_square(asset.lightmap_uv)
+    overlap = overlap_detail(asset.lightmap_uv, asset.lightmap_faces)
+    passed = inside and overlap["overlap_share"] <= OVERLAP_LIMIT
+    return ClauseResult("E4", title, WARNING, passed, {**bounds, **overlap})
+
+
+def overlap_detail(uv: np.ndarray, faces: np.ndarray) -> dict[str, Any]:
+    """How much texture space distinct islands share, drawn on a texel grid."""
+    islands = _island_of_each_face(len(uv), faces)
     owner = np.full((OVERLAP_RESOLUTION, OVERLAP_RESOLUTION), -1, dtype=np.int64)
     overlap = np.zeros_like(owner, dtype=bool)
-    texels = asset.uv[asset.faces] * OVERLAP_RESOLUTION  # (m, 3, 2)
+    texels = uv[faces] * OVERLAP_RESOLUTION  # (m, 3, 2)
 
     for triangle, island in zip(texels, islands):
         covered = _covered_texels(triangle)
@@ -59,13 +103,57 @@ def e2_no_overlapping_islands(asset: LoadedAsset, profile: Profile, expect) -> C
     covered_count = int((owner >= 0).sum())
     shared = int(overlap.sum())
     share = shared / covered_count if covered_count else 0.0
-    return ClauseResult(
-        "E2", "no overlapping UV islands", HARD, share <= OVERLAP_LIMIT,
-        {"islands": int(islands.max() + 1) if len(islands) else 0,
-         "overlapping_texels": shared, "covered_texels": covered_count,
-         "overlap_share": round(share, 6), "limit": OVERLAP_LIMIT,
-         "resolution": OVERLAP_RESOLUTION},
-    )
+    return {
+        "islands": int(islands.max() + 1) if len(islands) else 0,
+        "overlapping_texels": shared, "covered_texels": covered_count,
+        "overlap_share": round(share, 6), "limit": OVERLAP_LIMIT,
+        "resolution": OVERLAP_RESOLUTION,
+    }
+
+
+def _within_unit_square(uv: np.ndarray) -> tuple[bool, dict[str, Any]]:
+    low, high = uv.min(axis=0), uv.max(axis=0)
+    inside = bool(low.min() >= -UV_EPSILON and high.max() <= 1 + UV_EPSILON)
+    return inside, {
+        "min": [round(float(v), 6) for v in low], "max": [round(float(v), 6) for v in high],
+    }
+
+
+def _missing_maps(gltf: dict[str, Any]) -> dict[str, list[str]]:
+    """Per material in use (by name or index): the required maps it lacks."""
+    materials = gltf.get("materials", [])
+    textures = gltf.get("textures", [])
+    images = gltf.get("images", [])
+    missing: dict[str, list[str]] = {}
+
+    used = set()
+    for mesh in gltf.get("meshes", []):
+        for primitive in mesh["primitives"]:
+            used.add(primitive.get("material"))  # None: no material at all
+    if not used:
+        # Nothing to judge is not a pass: an unreadable file reads as empty.
+        return {"(no mesh)": [name for name, _ in REQUIRED_MAPS]}
+    for index in sorted(used, key=lambda i: -1 if i is None else i):
+        if index is None:
+            missing["(no material)"] = [name for name, _ in REQUIRED_MAPS]
+            continue
+        material = materials[index]
+        label = material.get("name") or f"material {index}"
+        for name, path in REQUIRED_MAPS:
+            ref: Any = material
+            for key in path:
+                ref = ref.get(key, {}) if isinstance(ref, dict) else {}
+            if not _embedded_texture(ref.get("index"), textures, images):
+                missing.setdefault(label, []).append(name)
+    return missing
+
+
+def _embedded_texture(index: int | None, textures: list, images: list) -> bool:
+    """The texture exists and its image travels inside the file."""
+    if index is None or not 0 <= index < len(textures):
+        return False
+    source = textures[index].get("source")
+    return source is not None and 0 <= source < len(images) and "bufferView" in images[source]
 
 
 def _island_of_each_face(vertex_count: int, faces: np.ndarray) -> np.ndarray:
@@ -111,4 +199,4 @@ def _covered_texels(triangle: np.ndarray) -> tuple[np.ndarray, np.ndarray] | Non
     return ys[inside].astype(np.int64), xs[inside].astype(np.int64)
 
 
-CLAUSES = (e1_uvs_in_unit_square, e2_no_overlapping_islands)
+CLAUSES = (e1_uvs_in_unit_square, e2_no_overlapping_islands, e3_required_maps, e4_lightmap_uvs)

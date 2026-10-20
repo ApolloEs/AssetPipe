@@ -30,7 +30,7 @@ ORIGINS = ("base_center", "bounds_center")
 RELAXABLE = ("C1", "C4", "C5", "C6")
 
 # Settings a profile file may leave out, and their defaults.
-OPTIONAL = {"relaxed": ()}
+OPTIONAL = {"relaxed": (), "texture_size": 1024}
 
 class ProfileError(ValueError):
     """A profile file is missing, malformed or describes an impossible rule"""
@@ -46,6 +46,9 @@ class Profile:
     max_texture_size: int
     max_file_bytes: int
     relaxed: tuple[str, ...] = ()
+    # The side of the square textures normalize bakes. Within max_texture_size,
+    # which is the contract's limit (D2); this is what normalize aims for.
+    texture_size: int = 1024
     # A hash of the file's contents, stored with every validation result: if
     # the file is edited later, old results still say which rules they used.
     # Not a setting; never written in the file.
@@ -112,11 +115,19 @@ def parse_profile(data: Any, *, expected_name: str) -> Profile:
     if "origin" in data and data["origin"] not in ORIGINS:
         errors.append(f"origin must be one of {', '.join(ORIGINS)}")
 
-    for key in ("max_triangles", "max_texture_size", "max_file_bytes"):
+    for key in ("max_triangles", "max_texture_size", "max_file_bytes", "texture_size"):
         value = data.get(key)
         # bool is an int in Python: `max_triangles: yes` must not mean 1
         if key in data and (isinstance(value, bool) or not isinstance(value, int) or value <=0):
             errors.append(f"{key} must be a positive whole number")
+
+    size, limit = data.get("texture_size", OPTIONAL["texture_size"]), data.get("max_texture_size")
+    if isinstance(size, int) and not isinstance(size, bool) and size > 0:
+        # Mipmaps halve cleanly only from a power of two.
+        if size & (size - 1):
+            errors.append("texture_size must be a power of two")
+        if isinstance(limit, int) and not isinstance(limit, bool) and size > limit:
+            errors.append("texture_size must not exceed max_texture_size")
 
     relaxed = data.get("relaxed", [])
     if not isinstance(relaxed, list) or not all(isinstance(c, str) for c in relaxed):
@@ -132,4 +143,5 @@ def parse_profile(data: Any, *, expected_name: str) -> Profile:
         raise ProfileError(f"profile {expected_name!r}: " + "; ".join(errors))
     values = {key: data[key] for key in known if key in data}
     values["relaxed"] = tuple(relaxed)
+    values.setdefault("texture_size", OPTIONAL["texture_size"])
     return Profile(**values)

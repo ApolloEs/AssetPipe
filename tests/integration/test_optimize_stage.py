@@ -49,11 +49,32 @@ def golden_box() -> trimesh.Trimesh:
         np.array([i % 4, i // 4]) * 0.25 + np.array([[0.1, 0.1], [0.9, 0.1], [0.1, 0.9]]) * 0.25
         for i in range(len(faces))
     ])
+    # What normalize's bake writes: all three maps (contract E3).
+    material = PBRMaterial(
+        baseColorTexture=Image.new("RGB", (64, 64)),
+        metallicRoughnessTexture=Image.new("RGB", (64, 64), (255, 255, 0)),
+        normalTexture=Image.new("RGB", (64, 64), (128, 128, 255)),
+    )
     return trimesh.Trimesh(
         vertices=vertices, faces=faces, vertex_normals=np.repeat(box.face_normals, 3, axis=0),
-        visual=TextureVisuals(uv=uv, material=PBRMaterial(baseColorTexture=Image.new("RGB", (64, 64)))),
-        process=False,
+        visual=TextureVisuals(uv=uv, material=material), process=False,
     )
+
+
+def with_lightmap_uv(glb: bytes) -> bytes:
+    """TEXCOORD_1 pointing at TEXCOORD_0's accessor: valid lightmap UVs that
+    no material reads, which is exactly what gltfpack would drop without -kv.
+    (trimesh cannot write a second UV set.)"""
+    json_length = struct.unpack_from("<I", glb, 12)[0]
+    gltf = json.loads(glb[20 : 20 + json_length])
+    for mesh in gltf["meshes"]:
+        for primitive in mesh["primitives"]:
+            primitive["attributes"]["TEXCOORD_1"] = primitive["attributes"]["TEXCOORD_0"]
+    text_ = json.dumps(gltf).encode()
+    text_ += b" " * (-len(text_) % 4)
+    rest = glb[20 + json_length :]  # the BIN chunk, unchanged
+    body = struct.pack("<I4s", len(text_), b"JSON") + text_ + rest
+    return struct.pack("<4sII", b"glTF", 2, 12 + len(body)) + body
 
 
 @pytest.fixture
@@ -74,7 +95,7 @@ def task_id(engine: Engine, tool_settings: Settings, job_id: UUID, part_job_id: 
     path.parent.mkdir(parents=True)
     scene = trimesh.Scene()
     scene.add_geometry(golden_box(), node_name="asset")
-    path.write_bytes(scene.export(file_type="glb"))
+    path.write_bytes(with_lightmap_uv(scene.export(file_type="glb")))
     with engine.begin() as conn:
         conn.execute(text("UPDATE jobs SET status = 'IN_PROGRESS' WHERE id = :id"), {"id": job_id})
         conn.execute(
@@ -142,7 +163,8 @@ def test_optimized_file_is_valid_quantized_and_queues_catalog(
     run(engine, tool_settings)
 
     recorded = results(engine, task_id)
-    assert set(recorded) == {"format", "P1"}  # format only after gltfpack (addendum 7)
+    # Format, triangles and maps: what packing could have broken (addendum 7).
+    assert set(recorded) == {"format", "P1", "E3"}
     assert all(r.passed for r in recorded.values()), {c: r.detail for c, r in recorded.items()}
     assert recorded["P1"].detail == {
         "title": "optimization preserved the triangle count",
@@ -156,6 +178,17 @@ def test_optimized_file_is_valid_quantized_and_queues_catalog(
     gltf = gltf_json(tool_settings.storage_dir / part.optimized_glb_path)
     assert "KHR_mesh_quantization" in gltf["extensionsRequired"]
     assert queued(engine) == ["catalog"]
+
+
+@needs_gltfpack
+def test_lightmap_uvs_survive_packing(
+    engine: Engine, tool_settings: Settings, part_job_id: UUID, task_id: UUID
+) -> None:
+    """gltfpack drops attributes no material reads unless told -kv."""
+    run(engine, tool_settings)
+    gltf = gltf_json(tool_settings.storage_dir / part_row(engine, part_job_id).optimized_glb_path)
+    attributes = [p["attributes"] for m in gltf["meshes"] for p in m["primitives"]]
+    assert all("TEXCOORD_1" in a for a in attributes)
 
 
 @needs_gltfpack
@@ -181,6 +214,7 @@ def test_a_broken_optimized_file_is_quarantined(
     recorded = results(engine, task_id)
     assert not recorded["format"].passed and recorded["format"].detail["errors"] > 0
     assert not recorded["P1"].passed
+    assert not recorded["E3"].passed
     assert part_row(engine, part_job_id) == ("QUARANTINED", None)
     with engine.connect() as conn:
         assert conn.execute(text("SELECT status FROM jobs WHERE id = :id"), {"id": job_id}).scalar_one() == "FAILED"

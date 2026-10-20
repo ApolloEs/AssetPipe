@@ -21,6 +21,7 @@ from trimesh.visual import TextureVisuals
 from trimesh.visual.material import PBRMaterial
 
 from assetpipe.config import Settings
+from assetpipe.contract import CONTRACT_VERSION
 from assetpipe.providers.base import ProviderCapabilities
 from assetpipe.queue.tasks import NewTask, enqueue, register_worker
 from assetpipe.stages.validate import make_validate_stage
@@ -33,7 +34,7 @@ if not VALIDATOR or not Path(VALIDATOR).is_file():
 NORMALIZED = "tasks/normalize/1/normalized.glb"
 SIZE = 1.8
 MESH_CLAUSES = {"A1", "A2", "A2h", "A4", "B1", "C1", "C2", "C3", "C4", "C5", "C6",
-                "D1", "D2", "D3", "E1", "E2"}
+                "D1", "D2", "D3", "E1", "E2", "E3", "E4"}
 
 
 def golden_box() -> trimesh.Trimesh:
@@ -47,10 +48,16 @@ def golden_box() -> trimesh.Trimesh:
         np.array([i % 4, i // 4]) * cell + np.array([[0.1, 0.1], [0.9, 0.1], [0.1, 0.9]]) * cell
         for i in range(len(faces))
     ])
+    # What normalize's bake writes: all three maps (contract E3). No lightmap
+    # UVs, which trimesh cannot write: E4 fails, as the warning it is.
+    material = PBRMaterial(
+        baseColorTexture=Image.new("RGB", (64, 64)),
+        metallicRoughnessTexture=Image.new("RGB", (64, 64), (255, 255, 0)),
+        normalTexture=Image.new("RGB", (64, 64), (128, 128, 255)),
+    )
     return trimesh.Trimesh(
         vertices=vertices, faces=faces, vertex_normals=np.repeat(box.face_normals, 3, axis=0),
-        visual=TextureVisuals(uv=uv, material=PBRMaterial(baseColorTexture=Image.new("RGB", (64, 64)))),
-        process=False,
+        visual=TextureVisuals(uv=uv, material=material), process=False,
     )
 
 
@@ -135,7 +142,7 @@ def test_a_compliant_asset_records_every_clause_and_moves_on(
     assert all(r.passed for r in recorded.values() if r.severity == "hard"), {
         c: r.detail for c, r in recorded.items() if not r.passed
     }
-    assert {r.contract_version for r in recorded.values()} == {"1"}
+    assert {r.contract_version for r in recorded.values()} == {CONTRACT_VERSION}
     # Every row pins the exact version of the profile's rules that judged it.
     fingerprints = {r.detail["profile_fingerprint"] for r in recorded.values()}
     assert len(fingerprints) == 1 and fingerprints.pop().startswith("sha256:")

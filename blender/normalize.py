@@ -28,10 +28,13 @@ from __future__ import annotations
 import json
 import math
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import bmesh
 import bpy
+import numpy as np  # bundled with Blender
 from mathutils import Matrix, Quaternion, Vector
 
 MERGE_DISTANCE = 1e-6  # metres, after the raw file's unit-box scale
@@ -40,6 +43,13 @@ DECIMATE_MARGIN = 0.97  # aim a little under the budget: collapse is not exact
 DECIMATE_PASSES = 4
 UV_ANGLE_LIMIT = math.radians(66.0)
 UV_ISLAND_MARGIN = 0.02
+LIGHTMAP_ISLAND_MARGIN = 0.04  # lightmaps are low resolution: wider gaps
+# The bake. Distances are shares of the asset's declared size: the decimated
+# surface strays from the source by far less than this.
+BAKE_EXTRUSION = 0.005
+BAKE_RAY_DISTANCE = 0.01
+BAKE_MARGIN_PX = 16  # colour bled past island edges, so mipmaps never show seams
+BAKE_SAMPLES = 4  # antialiasing only: the colour passes carry no lighting noise
 
 
 def axis_vector(axis: str) -> Vector:
@@ -141,7 +151,7 @@ def final_cleanup(obj: bpy.types.Object, size: float) -> int:
 
     dissolve_degenerate removes zero-length edges and zero-area faces below
     the distance given, here a micrometre per metre of asset.
-    Returns how many faces it removed.
+    Returns how many faces it removed. Ends with a triangles-only mesh.
     """
     bm = bmesh.new()
     bm.from_mesh(obj.data)
@@ -161,6 +171,11 @@ def final_cleanup(obj: bpy.types.Object, size: float) -> int:
     if loose:
         bmesh.ops.delete(bm, geom=loose, context="VERTS")
     removed = before - len(bm.faces)
+    # dissolve_degenerate can merge triangles into larger polygons. glTF
+    # stores triangles anyway, and the exporter computes tangents (which the
+    # normal map needs) only on triangles and quads: it skips them silently
+    # for a mesh with any larger polygon.
+    bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
     bm.to_mesh(obj.data)
     bm.free()
     obj.data.update()
@@ -199,11 +214,12 @@ def bake_modifiers(obj: bpy.types.Object) -> None:
     bpy.data.meshes.remove(old)
 
 
-def orient(obj: bpy.types.Object, raw_up: str, target_up: str) -> None:
+def orient(obj: bpy.types.Object, raw_up: str, target_up: str) -> Matrix:
     """Rotate so the asset's real up points where the profile wants it.
 
     Always a multiple of 90 degrees about a principal axis, so the bounding box
     stays axis-aligned and the other two sides keep their directions.
+    Returns the rotation, for the kept source to follow.
     """
     source, target = axis_vector(raw_up), axis_vector(target_up)
     if source.dot(target) < -0.5:
@@ -214,7 +230,9 @@ def orient(obj: bpy.types.Object, raw_up: str, target_up: str) -> None:
         rotation = Quaternion(pivot, math.pi)
     else:
         rotation = source.rotation_difference(target)
-    obj.data.transform(rotation.to_matrix().to_4x4())
+    matrix = rotation.to_matrix().to_4x4()
+    obj.data.transform(matrix)
+    return matrix
 
 
 def bounds(obj: bpy.types.Object) -> tuple[Vector, Vector]:
@@ -224,16 +242,18 @@ def bounds(obj: bpy.types.Object) -> tuple[Vector, Vector]:
     return low, high
 
 
-def scale_to_size(obj: bpy.types.Object, size: float) -> None:
+def scale_to_size(obj: bpy.types.Object, size: float) -> Matrix:
     """Longest bounding-box side becomes declared_size_meters. 1 unit = 1 metre."""
     low, high = bounds(obj)
     longest = max(high - low)
     if longest <= 0:
         raise RuntimeError("the mesh has no extent")
-    obj.data.transform(Matrix.Scale(size / longest, 4))
+    matrix = Matrix.Scale(size / longest, 4)
+    obj.data.transform(matrix)
+    return matrix
 
 
-def place_origin(obj: bpy.types.Object, rule: str, up: Vector) -> None:
+def place_origin(obj: bpy.types.Object, rule: str, up: Vector) -> Matrix:
     """Move the geometry so the profile's origin point lands on (0, 0, 0)."""
     low, high = bounds(obj)
     centre = (low + high) / 2
@@ -249,33 +269,285 @@ def place_origin(obj: bpy.types.Object, rule: str, up: Vector) -> None:
                 anchor[i] = high[i]
     else:
         raise RuntimeError(f"unknown origin rule {rule!r}")
-    obj.data.transform(Matrix.Translation(-anchor))
+    matrix = Matrix.Translation(-anchor)
+    obj.data.transform(matrix)
+    return matrix
 
 
-def unwrap(obj: bpy.types.Object) -> None:
-    """Fresh, non-overlapping UVs inside 0-1 (contract E1/E2).
+def keep_source(obj: bpy.types.Object) -> bpy.types.Object:
+    """A copy of the cleaned, full-detail mesh with its own UVs and materials.
 
-    Texture handling (F5) is still open: images authored for the old UVs no
-    longer line up with these. That is known and accepted until F5 is decided.
+    The bake reads colour and surface detail from it once the asset itself
+    has been decimated and re-unwrapped. It follows every transform the asset
+    gets, so the two always occupy the same place.
     """
+    source = obj.copy()
+    source.data = obj.data.copy()
+    source.name = "source"
+    bpy.context.scene.collection.objects.link(source)
+    return source
+
+
+def smart_project(obj: bpy.types.Object, layer: str, margin: float) -> None:
+    obj.data.uv_layers.active = obj.data.uv_layers[layer]
+    # Edit mode takes in every selected mesh: only the asset may be unwrapped.
+    for other in bpy.context.scene.objects:
+        other.select_set(other is obj)
     bpy.context.view_layer.objects.active = obj
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project(angle_limit=UV_ANGLE_LIMIT, island_margin=UV_ISLAND_MARGIN)
+    bpy.ops.uv.smart_project(angle_limit=UV_ANGLE_LIMIT, island_margin=margin)
     bpy.ops.object.mode_set(mode="OBJECT")
 
 
+def unwrap(obj: bpy.types.Object) -> None:
+    """Fresh, non-overlapping texture UVs inside 0-1 (contract E1/E2), then a
+    second set for lightmaps (E4) with wider margins, so baked lighting at low
+    resolution does not bleed between islands.
+
+    The source's own UVs are discarded here; the bake carries its texture over.
+    """
+    mesh = obj.data
+    if not mesh.uv_layers:
+        mesh.uv_layers.new(name="UVMap")
+    # Only the texture set and the lightmap set ship; a source with several
+    # UV sets would otherwise export them all.
+    while len(mesh.uv_layers) > 1:
+        mesh.uv_layers.remove(mesh.uv_layers[-1])
+    # Layers are looked up by name each time: adding a layer can leave
+    # earlier Python references to the collection pointing at stale data.
+    texture = mesh.uv_layers[0].name
+    smart_project(obj, texture, UV_ISLAND_MARGIN)
+    smart_project(obj, mesh.uv_layers.new(name="lightmap").name, LIGHTMAP_ISLAND_MARGIN)
+    mesh.uv_layers.active = mesh.uv_layers[texture]
+    mesh.uv_layers[texture].active_render = True
+
+
 def export(glb: str, fbx: str) -> None:
-    bpy.ops.export_scene.gltf(filepath=glb, export_format="GLB", export_yup=True)
+    # Tangents travel with the file, so a viewer decodes the normal map in
+    # the same MikkTSpace basis the bake wrote it in.
+    bpy.ops.export_scene.gltf(
+        filepath=glb, export_format="GLB", export_yup=True, export_tangents=True,
+    )
     # FBX conventions still need verifying against consuming engines (spec Q8);
     # these are Blender's documented defaults plus scale applied to the data.
+    # The baked images are embedded, so the FBX is one self-contained file.
     bpy.ops.export_scene.fbx(
         filepath=fbx,
         object_types={"MESH"},
         axis_forward="-Z",
         axis_up="Y",
         apply_scale_options="FBX_SCALE_ALL",
+        path_mode="COPY",
+        embed_textures=True,
     )
+
+
+# --- the bake (F4, F5) -------------------------------------------------------------
+
+
+def bake(source: bpy.types.Object, obj: bpy.types.Object, size: int, extent: float) -> dict:
+    """Carry the source's surface onto the asset's new UVs, as one material.
+
+    Selected-to-active: rays leave the asset's surface (pushed out a little
+    along its normals) and read whatever the source shows where they land.
+    The two meshes occupy the same place, so the rays stay short.
+
+    Bakes base colour (with alpha when the source has cutouts), roughness
+    and metallic packed as glTF expects, and a tangent-space normal map that
+    keeps the detail decimation removed. Every pass but roughness and normal
+    goes through _emitting: Cycles has no pass that returns those inputs as
+    they are.
+    """
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = BAKE_SAMPLES
+
+    sources = [slot.material for slot in source.material_slots if slot.material]
+    has_alpha = any(_uses_alpha(material) for material in sources)
+    double_sided = any(not material.use_backface_culling for material in sources) or not sources
+
+    images = {
+        "base_color": _new_image("base_color", size, colour=True),
+        "metallic_roughness": _new_image("metallic_roughness", size, colour=False),
+        "normal": _new_image("normal", size, colour=False),
+    }
+    scratch = _new_image("scratch", size, colour=False)
+    material, nodes = _target_material(obj, [*images.values(), scratch])
+
+    for other in bpy.context.scene.objects:
+        other.select_set(other in (source, obj))
+    bpy.context.view_layer.objects.active = obj
+
+    def run(image, kind: str, **settings) -> float:
+        started = time.monotonic()
+        material.node_tree.nodes.active = nodes[image.name]
+        bpy.ops.object.bake(
+            type=kind,
+            use_selected_to_active=True,
+            cage_extrusion=BAKE_EXTRUSION * extent,
+            max_ray_distance=BAKE_RAY_DISTANCE * extent,
+            margin=BAKE_MARGIN_PX,
+            margin_type="EXTEND",
+            use_clear=True,
+            target="IMAGE_TEXTURES",
+            **settings,
+        )
+        return round(time.monotonic() - started, 2)
+
+    seconds = {}
+    # Base colour is read straight from the Principled input, not from
+    # Cycles' diffuse-colour pass: that pass is black wherever a material is
+    # metallic, while glTF keeps a metal's colour in the same base colour.
+    with _emitting(sources, "Base Color", default=1.0):
+        seconds["base_color"] = run(images["base_color"], "EMIT")
+    colour = _pixels(images["base_color"])
+    if has_alpha:
+        with _emitting(sources, "Alpha", default=1.0):
+            seconds["alpha"] = run(scratch, "EMIT")
+        colour[:, 3] = _pixels(scratch)[:, 0]
+    else:
+        colour[:, 3] = 1.0
+    _set_pixels(images["base_color"], colour)
+
+    seconds["roughness"] = run(scratch, "ROUGHNESS")
+    packed = np.ones((size * size, 4), dtype=np.float32)
+    packed[:, 1] = _pixels(scratch)[:, 0]  # glTF: roughness in G
+    with _emitting(sources, "Metallic", default=0.0):
+        seconds["metallic"] = run(scratch, "EMIT")
+    packed[:, 2] = _pixels(scratch)[:, 0]  # metallic in B
+    _set_pixels(images["metallic_roughness"], packed)
+
+    seconds["normal"] = run(images["normal"], "NORMAL", normal_space="TANGENT")
+
+    material.node_tree.nodes.remove(nodes.pop(scratch.name))
+    bpy.data.images.remove(scratch)
+    _wire_for_export(material, nodes, images, has_alpha, double_sided, obj.data.uv_layers[0].name)
+    for image in images.values():
+        image.pack()  # so the GLB embeds them
+    return {"size": size, "alpha": has_alpha, "double_sided": double_sided, "seconds": seconds}
+
+
+def _new_image(name: str, size: int, *, colour: bool) -> bpy.types.Image:
+    image = bpy.data.images.new(name, size, size, alpha=True)
+    image.colorspace_settings.name = "sRGB" if colour else "Non-Color"
+    image.file_format = "PNG"
+    return image
+
+
+def _target_material(obj, images) -> tuple[bpy.types.Material, dict[str, bpy.types.Node]]:
+    """The asset's one material: an image node per bake target, not yet wired.
+
+    Unwired while baking, so no pass can read the image it is writing.
+    """
+    material = bpy.data.materials.new("asset")  # Blender 5: always a node tree
+    nodes = {}
+    for i, image in enumerate(images):
+        node = material.node_tree.nodes.new("ShaderNodeTexImage")
+        node.image = image
+        node.location = (-700, 300 - 300 * i)
+        nodes[image.name] = node
+    obj.data.materials.clear()
+    obj.data.materials.append(material)
+    return material, nodes
+
+
+def _uses_alpha(material: bpy.types.Material) -> bool:
+    bsdf = _principled(material)
+    if bsdf is None:
+        return False
+    alpha = bsdf.inputs["Alpha"]
+    return alpha.is_linked or alpha.default_value < 1.0
+
+
+def _principled(material: bpy.types.Material):
+    if material.node_tree is None:
+        return None
+    return next((n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+
+
+@contextmanager
+def _emitting(materials, input_name: str, default: float):
+    """Make every source material emit one of its Principled inputs as colour.
+
+    An EMIT bake of this reads the input exactly, unlit and unshaded: what
+    feeds it (an image, a factor, a node chain) is evaluated as the material
+    itself would. The original wiring is restored afterwards.
+    """
+    restore = []
+    for material in materials:
+        tree = material.node_tree
+        output = next(
+            (n for n in tree.nodes if n.type == "OUTPUT_MATERIAL" and n.is_active_output), None
+        )
+        if output is None:
+            continue
+        surface = output.inputs["Surface"]
+        before = surface.links[0].from_socket if surface.is_linked else None
+        emission = tree.nodes.new("ShaderNodeEmission")
+        emission.inputs["Strength"].default_value = 1.0
+        bsdf = _principled(material)
+        value = bsdf.inputs[input_name] if bsdf is not None else None
+        if value is not None and value.is_linked:
+            tree.links.new(value.links[0].from_socket, emission.inputs["Color"])
+        elif value is not None and hasattr(value.default_value, "__len__"):
+            emission.inputs["Color"].default_value = tuple(value.default_value)  # a colour
+        else:
+            v = value.default_value if value is not None else default
+            emission.inputs["Color"].default_value = (v, v, v, 1.0)
+        tree.links.new(emission.outputs["Emission"], surface)
+        restore.append((tree, emission, surface, before))
+    try:
+        yield
+    finally:
+        for tree, emission, surface, before in restore:
+            tree.nodes.remove(emission)
+            if before is not None:
+                tree.links.new(before, surface)
+
+
+def _pixels(image: bpy.types.Image) -> np.ndarray:
+    values = np.empty(len(image.pixels), dtype=np.float32)
+    image.pixels.foreach_get(values)
+    return values.reshape(-1, 4)
+
+
+def _set_pixels(image: bpy.types.Image, values: np.ndarray) -> None:
+    image.pixels.foreach_set(values.astype(np.float32).ravel())
+    image.update()
+
+
+def _wire_for_export(material, nodes, images, has_alpha: bool, double_sided: bool, uv_name: str) -> None:
+    """Connect the baked images the way the glTF exporter recognises them:
+    base colour (and alpha), metallic-roughness through Separate Color (G, B),
+    normal through a Normal Map node on the texture UVs."""
+    tree = material.node_tree
+    bsdf = _principled(material)
+    links = tree.links
+
+    base = nodes["base_color"]
+    links.new(base.outputs["Color"], bsdf.inputs["Base Color"])
+    if has_alpha:
+        # Rounding the alpha is the exporter's sign for alpha clip:
+        # alphaMode MASK with cutoff 0.5. Leaf cards are cut out, not blended.
+        clip = tree.nodes.new("ShaderNodeMath")
+        clip.operation = "ROUND"
+        links.new(base.outputs["Alpha"], clip.inputs[0])
+        links.new(clip.outputs["Value"], bsdf.inputs["Alpha"])
+
+    split = tree.nodes.new("ShaderNodeSeparateColor")
+    links.new(nodes["metallic_roughness"].outputs["Color"], split.inputs["Color"])
+    links.new(split.outputs["Green"], bsdf.inputs["Roughness"])
+    links.new(split.outputs["Blue"], bsdf.inputs["Metallic"])
+
+    normal_map = tree.nodes.new("ShaderNodeNormalMap")
+    normal_map.space = "TANGENT"
+    normal_map.uv_map = uv_name
+    links.new(nodes["normal"].outputs["Color"], normal_map.inputs["Color"])
+    links.new(normal_map.outputs["Normal"], bsdf.inputs["Normal"])
+
+    material.use_backface_culling = not double_sided
 
 
 # --- main ------------------------------------------------------------------------
@@ -288,13 +560,22 @@ def run(job: dict) -> dict:
     obj = merge_objects()
     triangles_before = triangle_count(obj.data)
 
+    size = job["declared_size_meters"]
+
     cleaned = clean_geometry(obj)
+    source = keep_source(obj)
     passes = decimate(obj, profile["max_triangles"])
-    orient(obj, job["up_axis"], profile["up_axis"])
-    scale_to_size(obj, job["declared_size_meters"])
-    place_origin(obj, profile["origin"], axis_vector(profile["up_axis"]))
-    slivers_removed = final_cleanup(obj, job["declared_size_meters"])
+    # Placement is decided on the asset; the source follows each move exactly.
+    for step in (
+        lambda: orient(obj, job["up_axis"], profile["up_axis"]),
+        lambda: scale_to_size(obj, size),
+        lambda: place_origin(obj, profile["origin"], axis_vector(profile["up_axis"])),
+    ):
+        source.data.transform(step())
+    slivers_removed = final_cleanup(obj, size)
     unwrap(obj)
+    baked = bake(source, obj, profile["texture_size"], size)
+    bpy.data.objects.remove(source, do_unlink=True)
     export(job["output_glb"], job["output_fbx"])
 
     low, high = bounds(obj)
@@ -304,6 +585,7 @@ def run(job: dict) -> dict:
         "decimate_passes": passes,
         "slivers_removed": slivers_removed,
         "extent_meters": [round(v, 6) for v in (high - low)],  # Blender axes (Z up)
+        "bake": baked,
         **cleaned,
     }
 

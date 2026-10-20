@@ -10,6 +10,7 @@ is never trusted to report on itself.
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import struct
@@ -19,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 import trimesh
+from PIL import Image
 
 from assetpipe.config import PROJECT_ROOT
 
@@ -29,10 +31,11 @@ if not BLENDER or not Path(BLENDER).is_file():
     pytest.skip("BLENDER_BIN is not set to a Blender executable", allow_module_level=True)
 
 SCRIPT = PROJECT_ROOT / "blender" / "normalize.py"
-FIXTURES = ("cannon-mobile", "ship-pirate-medium", "tree-park-pine-large")
+FIXTURES = ("cannon-mobile", "ship-pirate-medium", "tree-park-pine-large", "truck-grey")
 PROFILE = {
     "name": "prop", "up_axis": "+Y", "forward_axis": "+Z", "origin": "base_center",
     "max_triangles": 20000, "max_texture_size": 2048, "max_file_bytes": 8388608,
+    "texture_size": 1024,
 }
 SIZE = 1.8
 
@@ -83,19 +86,33 @@ def normalized(request, tmp_path_factory) -> dict:
     assert completed.returncode == 0, completed.stdout[-3000:] + completed.stderr[-3000:]
 
     scene = trimesh.load(job["output_glb"], force="scene", process=False)
+    gltf, binary = glb_chunks(Path(job["output_glb"]))
+    images = {
+        image.get("name"): Image.open(io.BytesIO(view_bytes(gltf, binary, image["bufferView"])))
+        for image in gltf.get("images", [])
+    }
     return {
         "name": name,
         "job": job,
         "result": json.loads(Path(job["result"]).read_text()),
         "mesh": scene.dump(concatenate=True),
-        "gltf": gltf_json(Path(job["output_glb"])),
+        "gltf": gltf,
+        "images": [img.size for img in images.values()],
+        "base_color": images.get("base_color"),
     }
 
 
-def gltf_json(path: Path) -> dict:
+def glb_chunks(path: Path) -> tuple[dict, bytes]:
     data = path.read_bytes()
     length, _ = struct.unpack_from("<I4s", data, 12)
-    return json.loads(data[20 : 20 + length])
+    bin_length = struct.unpack_from("<I", data, 20 + length)[0]
+    return json.loads(data[20 : 20 + length]), data[28 + length : 28 + length + bin_length]
+
+
+def view_bytes(gltf: dict, binary: bytes, index: int) -> bytes:
+    view = gltf["bufferViews"][index]
+    start = view.get("byteOffset", 0)
+    return binary[start : start + view["byteLength"]]
 
 
 def extent(mesh: trimesh.Trimesh) -> np.ndarray:
@@ -146,8 +163,84 @@ def test_uvs_inside_the_unit_square(normalized: dict) -> None:
     assert uv.min() >= 0.0 and uv.max() <= 1.0
 
 
-def test_fbx_is_written(normalized: dict) -> None:
-    assert Path(normalized["job"]["output_fbx"]).stat().st_size > 0
+def test_fbx_is_written_with_its_textures(normalized: dict) -> None:
+    """Embedded, so the FBX is one self-contained file. FBX's material model
+    has no packed metallic-roughness map: base colour and normal are what
+    survive the format; the GLB carries all three."""
+    fbx = Path(normalized["job"]["output_fbx"]).read_bytes()
+    for image in ("base_color", "normal"):
+        assert image.encode() in fbx
+
+
+# --- the bake ------------------------------------------------------------------------
+
+
+def test_one_material_with_every_required_map(normalized: dict) -> None:
+    from assetpipe.contract.clauses.texturing import required_maps_clause
+
+    gltf = normalized["gltf"]
+    assert len(gltf["materials"]) == 1  # three source materials on the tree become one
+    result = required_maps_clause(gltf)
+    assert result.passed, result.detail
+    sizes = {tuple(s) for s in normalized["images"]}
+    assert sizes == {(PROFILE["texture_size"], PROFILE["texture_size"])}
+
+
+def test_a_second_uv_set_for_lightmaps(normalized: dict) -> None:
+    attributes = [p["attributes"] for m in normalized["gltf"]["meshes"] for p in m["primitives"]]
+    assert all({"TEXCOORD_0", "TEXCOORD_1", "TANGENT"} <= set(a) for a in attributes)
+
+
+def surface_colour(mesh: trimesh.Trimesh, samples: int = 20000) -> np.ndarray:
+    """The mean base colour over the surface, by area: sample points, read
+    the texture at each point's interpolated UV. Large faces get as many
+    samples as their area deserves, so a 48-triangle source and a
+    20k-triangle output are measured the same way."""
+    points, faces = trimesh.sample.sample_surface(mesh, samples, seed=7)
+    corners = mesh.triangles[faces]
+    weights = trimesh.triangles.points_to_barycentric(corners, points)
+    uv = np.einsum("ij,ijk->ik", weights, mesh.visual.uv[mesh.faces[faces]]) % 1.0
+    image = np.asarray(mesh.visual.material.baseColorTexture.convert("RGB"), dtype=float)
+    h, w = image.shape[:2]
+    # trimesh flips V on load: v = 0 is the image's bottom row.
+    pixels = image[((1 - uv[:, 1]) * (h - 1)).astype(int), (uv[:, 0] * (w - 1)).astype(int)]
+    return pixels.mean(axis=0)
+
+
+def textured_parts(path: Path) -> trimesh.Trimesh:
+    scene = trimesh.load(path, force="scene", process=False)
+    return trimesh.util.concatenate(list(scene.dump(concatenate=False)))
+
+
+@pytest.mark.parametrize("name", ["truck-grey", "cannon-mobile"])
+def test_the_bake_carries_the_source_colour_over(normalized: dict, name: str) -> None:
+    """Same surface, same colour: wherever the bake read the wrong thing (a
+    missed ray, a metal turned black, a smeared palette) the averages part."""
+    if normalized["name"] != name:
+        pytest.skip("checked once per fixture")
+    source = trimesh.load(PROJECT_ROOT / "fixtures" / "source" / f"{name}.glb", force="scene")
+    expected = np.mean(
+        [surface_colour(g) * g.area for g in source.geometry.values()], axis=0
+    ) / np.mean([g.area for g in source.geometry.values()])
+    baked = surface_colour(trimesh.load(normalized["job"]["output_glb"], force="mesh", process=False))
+    np.testing.assert_allclose(baked, expected, atol=12)  # out of 255
+
+
+def test_leaf_cards_are_cut_out(normalized: dict) -> None:
+    if normalized["name"] != "tree-park-pine-large":
+        pytest.skip("only the tree has alpha cutouts")
+    [material] = normalized["gltf"]["materials"]
+    assert material["alphaMode"] == "MASK"
+    alpha = np.asarray(normalized["base_color"])[..., 3]
+    assert (alpha == 0).mean() > 0.1 and (alpha == 255).mean() > 0.1
+
+
+def test_solid_assets_are_opaque(normalized: dict) -> None:
+    if normalized["name"] == "tree-park-pine-large":
+        pytest.skip("the tree has cutouts")
+    [material] = normalized["gltf"]["materials"]
+    assert material.get("alphaMode", "OPAQUE") == "OPAQUE"
+    assert (np.asarray(normalized["base_color"])[..., 3] == 255).all()
 
 
 # --- failure is loud ------------------------------------------------------------------

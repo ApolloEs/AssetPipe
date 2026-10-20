@@ -3,8 +3,8 @@
 Runs gltfpack (spec stage 8) as a lease-aware subprocess: vertex-cache
 optimisation and attribute quantisation (KHR_mesh_quantization), emitting
 standard glTF any compliant loader reads. Then, per addendum 7, Khronos
-glTF-Validator checks the optimized file again, format only, and P1 checks
-that no triangle was lost.
+glTF-Validator checks the optimized file again, format only, P1 checks that
+no triangle was lost, and E3 that every baked map is still there.
 
 Why format only: quantization stores positions as integers and puts the
 de-quantizing scale and offset on the node, so the mesh contract's A4
@@ -20,8 +20,9 @@ Deliberately off in Phase 1:
   cannot read them, so they could not be verified. Planned as an interface
   option for users who must meet a file-size limit: an extra, separately
   labelled download, with this validated file staying the canonical one.
-- KTX2 textures (-tc): waits for the texture decision (F5), and the validator
-  cannot check KHR_texture_basisu either.
+- KTX2 textures (-tc): the baked PNGs ship as they are. glTF-Validator
+  cannot check KHR_texture_basisu, so KTX2 belongs with -cc as an optional
+  download, not the canonical file.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from assetpipe.config import Settings
 from assetpipe.contract.asset import read_gltf_json
 from assetpipe.contract.clauses.format import format_clause
 from assetpipe.contract.clauses.optimized import p1_triangles_preserved
+from assetpipe.contract.clauses.texturing import required_maps_clause
 from assetpipe.contract.profile import load_profile
 from assetpipe.contract.report import Verdict
 from assetpipe.queue.tasks import NewTask, Outcome
@@ -64,7 +66,9 @@ def gltfpack_executable(settings: Settings) -> str:
 def gltfpack_command(gltfpack: str, source: Path, output: Path) -> list[str]:
     # Defaults on purpose: quantization on; no -cc (compression), no -tc
     # (KTX2 textures), no -si (simplification, which would change the count).
-    return [gltfpack, "-i", str(source), "-o", str(output), "-v"]
+    # -kv keeps vertex attributes no material reads: without it gltfpack drops
+    # TEXCOORD_1, the lightmap UVs, which only an engine's lightmapper uses.
+    return [gltfpack, "-i", str(source), "-o", str(output), "-kv", "-v"]
 
 
 def optimize(ctx: StageContext) -> Outcome:
@@ -104,6 +108,7 @@ def optimize(ctx: StageContext) -> Outcome:
         gltf = {}  # unreadable: the format clause has already said why
         log.warning("part %s: optimized file unreadable: %s", part_id, exc)
     results.append(p1_triangles_preserved(gltf, part.normalized_tri_count))
+    results.append(required_maps_clause(gltf))
     verdict = Verdict(tuple(results))
     log.info("part %s optimized: %s", part_id, verdict.summary())
     optimized = ctx.relative(output)

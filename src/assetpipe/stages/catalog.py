@@ -1,9 +1,9 @@
 """Catalog stage: a verified, optimized part -> a finished catalog entry.
 
 Gathers what ships into this attempt's workdir (the only place a stage may
-write, so a lost lease deletes it all): the optimized GLB, the FBX, and an
-untextured Cycles turntable rendered by blender/turntable.py, stitched into
-one strip. Then writes the assets row and finishes the part and the job.
+write, so a lost lease deletes it all): the optimized GLB, the FBX, and a
+Cycles turntable in the asset's own baked materials, rendered by
+blender/turntable.py and stitched into one strip. Then writes the assets row and finishes the part and the job.
 
 Before/after numbers compare what the generator delivered with what ships,
 so the catalog shows what the whole pipeline did. The rest of the catalog

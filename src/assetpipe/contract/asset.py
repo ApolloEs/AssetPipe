@@ -46,6 +46,11 @@ class LoadedAsset:
     normals: np.ndarray | None  # (n, 3) as stored, if the file has them
     uv: np.ndarray | None  # (n, 2) TEXCOORD_0, if every primitive has one
     image_sizes: tuple[tuple[int, int], ...]  # (width, height) of each embedded image
+    # TEXCOORD_1 (lightmap UVs) and the triangles over them, read from the
+    # glTF itself: trimesh loads only TEXCOORD_0. None if any primitive lacks it.
+    lightmap_uv: np.ndarray | None = None  # (k, 2)
+    lightmap_faces: np.ndarray | None = None  # (j, 3), indices into lightmap_uv
+    tangents: np.ndarray | None = None  # (k, 4) TANGENT as stored, if every primitive has it
 
     @cached_property
     def welded(self) -> Welded:
@@ -105,6 +110,8 @@ def load_asset(path: Path) -> LoadedAsset:
         normals=np.vstack(normals) if has_normals else None,
         uv=np.vstack(uvs) if all(u is not None for u in uvs) else None,
         image_sizes=_image_sizes(gltf, binary),
+        **_lightmap_uvs(gltf, binary),
+        tangents=_stacked_attribute(gltf, binary, "TANGENT"),
     )
 
 
@@ -128,6 +135,65 @@ def _glb_chunks(data: bytes) -> tuple[dict[str, Any], bytes]:
         if kind == b"BIN\x00":
             binary = data[offset + 8 : offset + 8 + bin_length]
     return gltf, binary
+
+
+# glTF accessor component types this reader decodes, and their numpy types.
+_COMPONENTS = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+_WIDTHS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+
+
+def read_accessor(gltf: dict[str, Any], binary: bytes, index: int) -> np.ndarray:
+    """One accessor's values as an (count, width) array, from the GLB's buffer.
+
+    Plain and interleaved (byteStride) data. Normalized integers are scaled
+    to 0-1, as a loader would. Sparse and compressed accessors are not read:
+    normalize never writes them.
+    """
+    accessor = gltf["accessors"][index]
+    dtype = np.dtype(_COMPONENTS[accessor["componentType"]]).newbyteorder("<")
+    width = _WIDTHS[accessor["type"]]
+    count = accessor["count"]
+    view = gltf["bufferViews"][accessor["bufferView"]]
+    start = view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+    stride = view.get("byteStride", dtype.itemsize * width)
+    rows = np.ndarray(
+        shape=(count, width), dtype=dtype, buffer=binary, offset=start,
+        strides=(stride, dtype.itemsize),
+    )
+    values = rows.astype(np.float64 if dtype.kind == "f" or accessor.get("normalized") else np.int64)
+    if accessor.get("normalized"):
+        values /= np.iinfo(dtype).max
+    return values
+
+
+def _primitives(gltf: dict[str, Any]) -> list[dict[str, Any]]:
+    return [p for mesh in gltf.get("meshes", []) for p in mesh["primitives"]]
+
+
+def _stacked_attribute(gltf: dict[str, Any], binary: bytes, name: str) -> np.ndarray | None:
+    """One vertex attribute of every primitive, stacked in file order; None
+    unless every primitive has it."""
+    primitives = _primitives(gltf)
+    if not primitives or any(name not in p["attributes"] for p in primitives):
+        return None
+    return np.vstack([read_accessor(gltf, binary, p["attributes"][name]) for p in primitives])
+
+
+def _lightmap_uvs(gltf: dict[str, Any], binary: bytes) -> dict[str, np.ndarray | None]:
+    """TEXCOORD_1 of every primitive, stacked, with each primitive's triangles."""
+    uv = _stacked_attribute(gltf, binary, "TEXCOORD_1")
+    if uv is None:
+        return {"lightmap_uv": None, "lightmap_faces": None}
+    faces, offset = [], 0
+    for primitive in _primitives(gltf):
+        count = gltf["accessors"][primitive["attributes"]["TEXCOORD_1"]]["count"]
+        if "indices" in primitive:
+            indices = read_accessor(gltf, binary, primitive["indices"]).reshape(-1, 3)
+        else:
+            indices = np.arange(count).reshape(-1, 3)
+        faces.append(indices + offset)
+        offset += count
+    return {"lightmap_uv": uv, "lightmap_faces": np.vstack(faces).astype(np.int64)}
 
 
 def _image_sizes(gltf: dict[str, Any], binary: bytes) -> tuple[tuple[int, int], ...]:

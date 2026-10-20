@@ -11,9 +11,12 @@ import os
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
 import trimesh
 from PIL import Image
+from trimesh.visual import TextureVisuals
+from trimesh.visual.material import PBRMaterial
 
 from assetpipe.config import PROJECT_ROOT
 
@@ -26,12 +29,20 @@ if not BLENDER or not Path(BLENDER).is_file():
 FRAMES, SIZE = 8, 64  # small and few samples: this tests the mechanics, not the look
 
 
+RED = (200, 30, 30)
+
+
 def l_shape() -> trimesh.Trimesh:
+    """Textured plain red: the turntable must show the asset's own material."""
     base = trimesh.creation.box(extents=(1.0, 0.3, 0.3))
     post = trimesh.creation.box(extents=(0.3, 0.8, 0.3))
     post.apply_translation([0.35, 0.55, 0])
     shape = trimesh.util.concatenate([base, post])
     shape.apply_translation([0, 0.15, 0])
+    shape.visual = TextureVisuals(
+        uv=np.full((len(shape.vertices), 2), 0.5),
+        material=PBRMaterial(baseColorTexture=Image.new("RGB", (8, 8), RED), metallicFactor=0.0),
+    )
     return shape
 
 
@@ -70,6 +81,14 @@ def test_background_is_transparent_and_the_asset_is_visible(frames: list[Image.I
         # L shape is hollow at its centre from some angles.
         opaque = sum(1 for alpha in frame.getchannel("A").getdata() if alpha == 255)
         assert opaque > 0.05 * SIZE * SIZE
+
+
+def test_the_asset_is_shown_in_its_own_material(frames: list[Image.Image]) -> None:
+    """Not clay: the lit surface is clearly red wherever the asset is."""
+    pixels = np.asarray(frames[0], dtype=float)
+    lit = pixels[pixels[..., 3] == 255][:, :3]
+    red, green, blue = lit.mean(axis=0)
+    assert red > green + 40 and red > blue + 40
 
 
 def test_the_camera_really_turns(frames: list[Image.Image]) -> None:
