@@ -1,0 +1,86 @@
+"""Template filters: how numbers, names and clause details read on the pages.
+
+Plain functions, registered on the app in create_app, so they can be tested
+without a database or a request.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from collections.abc import Mapping
+from typing import Any
+
+# Stored with every result for the record, but noise in a reason shown to a person.
+_DETAIL_HIDDEN = ("title", "profile_fingerprint")
+_DETAIL_MAX = 120
+
+# Status words grouped by what they mean for the reader. Anything else is neutral.
+_TONES = {
+    "good": {"DONE", "CATALOGED", "succeeded", "alive", "passed"},
+    "attention": {"CONCEPT_REVIEW", "ASSET_REVIEW", "QUARANTINED", "presumed dead", "warning"},
+    "bad": {"FAILED", "KILLED", "REJECTED", "dead", "failed"},
+}
+
+
+def filesize(n: int | None) -> str:
+    """Bytes in the unit a person reads at a glance: 317 KB, 4.4 MB."""
+    if n is None:
+        return "–"
+    if n < 1000:
+        return f"{n} B"
+    for unit in ("KB", "MB", "GB"):
+        n /= 1000
+        if n < 1000 or unit == "GB":
+            return f"{n:.0f} {unit}" if n >= 100 else f"{n:.1f} {unit}"
+    raise AssertionError("unreachable")
+
+
+def slug(value: str, max_length: int = 60) -> str:
+    """A file name from a prompt: "A rusty cannon!" -> "a-rusty-cannon"."""
+    ascii_only = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode()
+    words = re.sub(r"[^a-z0-9]+", "-", ascii_only.lower()).strip("-")
+    return words[:max_length].rstrip("-") or "asset"
+
+
+def tone(status: str | None) -> str:
+    """The badge colour for a status: good, attention, bad or neutral."""
+    for name, members in _TONES.items():
+        if status in members:
+            return name
+    return "neutral"
+
+
+def clause_detail(detail: Mapping[str, Any] | None) -> list[tuple[str, str]]:
+    """A clause's measurements as (label, value) pairs, each short enough to scan.
+
+    relaxed_by_profile is kept: it is why a hard clause shows as a warning.
+    """
+    items = []
+    for key, value in (detail or {}).items():
+        if key in _DETAIL_HIDDEN:
+            continue
+        if isinstance(value, (dict, list)):
+            text = json.dumps(value, separators=(", ", ": "))
+        else:
+            text = str(value)
+        if len(text) > _DETAIL_MAX:
+            text = text[: _DETAIL_MAX - 1] + "…"
+        items.append((key.replace("_", " "), text))
+    return items
+
+
+def thousands(n: int | float | None) -> str:
+    if n is None:
+        return "–"
+    return f"{n:,.0f}" if float(n).is_integer() else f"{n:,.1f}"
+
+
+FILTERS = {
+    "filesize": filesize,
+    "slug": slug,
+    "tone": tone,
+    "clause_detail": clause_detail,
+    "thousands": thousands,
+}

@@ -344,9 +344,3 @@ def test_asset_double_submit_and_missing_reason_are_refused(
     decide(client, url, decision="accept")
     assert "already decided" in decide(client, url, decision="accept")
     assert len(rows(engine, "SELECT 1 FROM gate_decisions")) == 1
-
-
-def test_root_goes_to_the_concept_gate(client) -> None:
-    response = client.get("/")
-    assert response.status_code == 302
-    assert response.headers["Location"] == "/gates/concept"

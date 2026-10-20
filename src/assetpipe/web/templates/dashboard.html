@@ -1,0 +1,194 @@
+{% extends "base.html" %}
+{% from "_macros.html" import badge, detail_list, when, job_link %}
+{% block title %}Dashboard{% endblock %}
+
+{% block head %}
+<script src="{{ url_for('static', filename='vendor/chart.js-4.5.1/chart.umd.min.js') }}" defer></script>
+<script src="{{ url_for('static', filename='dashboard.js') }}" defer></script>
+{% endblock %}
+
+{% block content %}
+<h1>Dashboard</h1>
+<p class="lead">What the pipeline is doing, and what it refused. Refreshes every 15 seconds.</p>
+
+<section class="tiles" aria-label="Summary">
+  <a class="tile" href="{{ url_for('gates.concept_gate') }}">
+    <span class="tile-value">{{ waiting.concept }}</span><span class="tile-label">at the concept gate</span>
+  </a>
+  <a class="tile" href="{{ url_for('gates.asset_gate') }}">
+    <span class="tile-value">{{ waiting.asset }}</span><span class="tile-label">at the asset gate</span>
+  </a>
+  <div class="tile"><span class="tile-value">{{ queue_totals.ready }}</span><span class="tile-label">tasks ready</span></div>
+  <div class="tile"><span class="tile-value">{{ queue_totals.delayed }}</span><span class="tile-label">waiting out a retry</span></div>
+  <div class="tile"><span class="tile-value">{{ queue_totals.leased }}</span><span class="tile-label">running</span></div>
+  <div class="tile{% if queue_totals.dead %} tile-bad{% endif %}"><span class="tile-value">{{ queue_totals.dead }}</span><span class="tile-label">dead tasks</span></div>
+</section>
+
+<section class="card" aria-labelledby="jobs-h">
+  <h2 id="jobs-h">Jobs by status</h2>
+  <ul class="status-counts">
+    {% for status, n in jobs_by_status.items() %}
+    <li>{{ badge(status) }} <strong>{{ n }}</strong></li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="card" aria-labelledby="workers-h">
+  <h2 id="workers-h">Workers</h2>
+  {% if workers %}
+  <div class="table-scroll"><table>
+    <thead><tr><th>Worker</th><th>State</th><th>Last seen</th><th>Running</th></tr></thead>
+    <tbody>
+    {% for w in workers %}
+      <tr>
+        <td class="mono">{{ w.id }}</td>
+        <td>{{ badge(w.state) }}</td>
+        <td>{{ when(w.last_seen_at) }}</td>
+        <td>{% if w.task_stage %}{{ w.task_stage }} · <a href="{{ url_for('catalog.job', job_id=w.task_job_id) }}">job</a>{% else %}<span class="muted">idle</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="empty">No worker has run in the last day. Submitted jobs wait in the queue until one starts.</p>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="queue-h">
+  <h2 id="queue-h">Queue by stage</h2>
+  <div class="chart"><canvas id="queue-chart" role="img" aria-label="Tasks per stage: ready, waiting out a retry, running"></canvas></div>
+  <div class="table-scroll"><table class="numbers">
+    <thead><tr><th>Stage</th><th>Ready</th><th>Retry wait</th><th>Running</th><th>Dead</th></tr></thead>
+    <tbody>
+    {% for row in queue %}
+      <tr><td>{{ row.stage }}</td><td>{{ row.ready }}</td><td>{{ row.delayed }}</td><td>{{ row.leased }}</td><td>{{ row.dead }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+
+<section class="card" aria-labelledby="quarantine-h">
+  <h2 id="quarantine-h">Quarantined</h2>
+  <p class="lead">Output the contract refused. Nothing here was shipped.</p>
+  {% for part in quarantined %}
+  <article class="refusal">
+    <h3>{{ job_link(part.job_id, part.prompt) }}</h3>
+    <p class="meta"><span>{{ part.profile }}</span><span>{{ when(part.updated_at) }}</span></p>
+    {% for f in part.failed %}
+      <div class="failed-clause">
+        <p><strong class="mono">{{ f.clause }}</strong> {{ f.detail.title }}</p>
+        {{ detail_list(f.detail) }}
+      </div>
+    {% else %}
+      <p class="muted">No failing clause recorded.</p>
+    {% endfor %}
+  </article>
+  {% else %}
+  <p class="empty">Nothing is quarantined.</p>
+  {% endfor %}
+</section>
+
+<section class="card" aria-labelledby="dead-h">
+  <h2 id="dead-h">Dead tasks</h2>
+  <p class="lead">Tasks that failed every attempt: a tool or the system broke, not a verdict on the asset.</p>
+  {% if dead_tasks %}
+  <div class="table-scroll"><table>
+    <thead><tr><th>Job</th><th>Stage</th><th>Attempts</th><th>Last error</th><th>When</th></tr></thead>
+    <tbody>
+    {% for t in dead_tasks %}
+      <tr>
+        <td>{{ job_link(t.job_id, t.prompt) }}</td>
+        <td>{{ t.stage }}</td>
+        <td>{{ t.attempts }}</td>
+        <td class="mono error-text">{{ t.last_error | truncate(200) }}</td>
+        <td>{{ when(t.finished_at) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="empty">No dead tasks.</p>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="clauses-h">
+  <h2 id="clauses-h">Contract results by clause</h2>
+  <p class="lead">Every validate and optimize run under contract version {{ contract_version }}. A clause a profile relaxes counts as a warning there.</p>
+  {% if clauses %}
+  <div class="chart chart-tall"><canvas id="clause-chart" role="img" aria-label="Passed and failed runs per clause"></canvas></div>
+  <div class="table-scroll"><table class="numbers">
+    <thead><tr><th>Clause</th><th>Severity</th><th>Runs</th><th>Passed</th><th>Failed</th></tr></thead>
+    <tbody>
+    {% for c in clauses %}
+      <tr>
+        <td><span class="mono">{{ c.clause }}</span> <span class="muted">{{ c.title }}</span></td>
+        <td>{{ c.severity }}</td><td>{{ c.runs }}</td><td>{{ c.passed }}</td>
+        <td>{% if c.failed %}<strong class="{{ 'error-text' if c.severity == 'hard' else 'warn-text' }}">{{ c.failed }}</strong>{% else %}0{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="empty">No part has been validated yet.</p>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="classifier-h">
+  <h2 id="classifier-h">Classifier agreement</h2>
+  <p class="lead">How often the suggested mode matched the mode confirmed at the concept gate. A rate is shown from {{ min_reported }} jobs.</p>
+  {% if classifier.versions %}
+  <ul class="rates">
+    {% for version, rate in classifier.versions %}
+    <li><span class="mono">{{ version }}</span>:
+      {% if rate.percent is not none %}<strong>{{ "%.0f" | format(rate.percent) }}%</strong> of {{ rate.n }} jobs
+      {% else %}{{ rate.n }} jobs, too few to report{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">No job has both a suggestion and a confirmed mode yet.</p>
+  {% endif %}
+  <p class="meta">
+    <span>not run: {{ classifier.not_run }}</span>
+    <span>failed: {{ classifier.failed }}</span>
+    <span>suggested: {{ classifier.ok }}</span>
+  </p>
+  <p>Confirmed singles later promoted to a kit:
+    {% set p = classifier.promotions %}
+    {% if p.percent is not none %}<strong>{{ "%.0f" | format(p.percent) }}%</strong> of {{ p.n }}
+    {% else %}{{ p.hits }} of {{ p.n }}, too few to report{% endif %}</p>
+</section>
+
+<section class="card" aria-labelledby="recent-h">
+  <h2 id="recent-h">Recent jobs</h2>
+  {% if recent_jobs %}
+  <div class="table-scroll"><table>
+    <thead><tr><th>Prompt</th><th>Job</th><th>Part</th><th>Next task</th><th>Profile</th><th>Submitted</th></tr></thead>
+    <tbody>
+    {% for j in recent_jobs %}
+      <tr>
+        <td>{{ job_link(j.id, j.prompt) }}</td>
+        <td>{{ badge(j.status) }}</td>
+        <td>{% if j.part_status %}{{ badge(j.part_status) }}{% else %}<span class="muted">–</span>{% endif %}</td>
+        <td>{% if j.task_stage %}{{ j.task_stage }} <span class="muted">{{ 'running' if j.task_status == 'leased' else 'queued' }}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
+        <td>{{ j.profile }}</td>
+        <td>{{ when(j.created_at) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="empty">No jobs yet. Submit one with <span class="mono">POST /assets</span>.</p>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="cost-h">
+  <h2 id="cost-h">Cost</h2>
+  <p class="meta">
+    <span>GPU-seconds: <strong>{{ cost.get('gpu_seconds', 0) | thousands }}</strong></span>
+    <span>concept images: <strong>{{ cost.get('image_generation', 0) | thousands }}</strong></span>
+    <span>API calls: <strong>{{ cost.get('api_call', 0) | thousands }}</strong></span>
+  </p>
+</section>
+
+<script type="application/json" id="chart-data">{{ chart_data | tojson }}</script>
+{% endblock %}

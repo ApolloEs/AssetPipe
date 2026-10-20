@@ -222,3 +222,104 @@ def part_job_id(engine: Engine, job_id: UUID) -> UUID:
             ),
             {"job_id": job_id},
         ).scalar_one()
+
+
+@pytest.fixture
+def add_results(engine: Engine):
+    """Record one judging run (a succeeded task) with the given clause results.
+
+    results: (clause, severity, passed, detail) tuples. Returns the task id.
+    """
+
+    def add(
+        job_id: UUID,
+        part_job_id: UUID,
+        results: list[tuple[str, str, bool, dict]],
+        *,
+        stage: str = "validate",
+        profile: str = "prop",
+        contract_version: str | None = None,
+    ) -> UUID:
+        from assetpipe.contract import CONTRACT_VERSION
+
+        with engine.begin() as conn:
+            task_id = conn.execute(
+                text(
+                    """
+                    INSERT INTO tasks (stage, job_id, part_job_id, status, attempts, finished_at)
+                    VALUES (:stage, :job_id, :part_job_id, 'succeeded', 1, now())
+                    RETURNING id
+                    """
+                ),
+                {"stage": stage, "job_id": job_id, "part_job_id": part_job_id},
+            ).scalar_one()
+            conn.execute(
+                text(
+                    """
+                    INSERT INTO validation_results
+                        (part_job_id, task_id, clause, severity, passed, detail, profile,
+                         contract_version)
+                    VALUES (:part_job_id, :task_id, :clause, :severity, :passed,
+                            CAST(:detail AS jsonb), :profile, :version)
+                    """
+                ),
+                [
+                    {
+                        "part_job_id": part_job_id,
+                        "task_id": task_id,
+                        "clause": clause,
+                        "severity": severity,
+                        "passed": passed,
+                        "detail": json.dumps({"profile_fingerprint": "f" * 64, **detail}),
+                        "profile": profile,
+                        "version": contract_version or CONTRACT_VERSION,
+                    }
+                    for clause, severity, passed, detail in results
+                ],
+            )
+        return task_id
+
+    return add
+
+
+@pytest.fixture
+def finish_part(engine: Engine):
+    """Move a part to a final status. CATALOGED also writes its assets row."""
+
+    def finish(job_id: UUID, part_job_id: UUID, status: str) -> None:
+        job_status = {"CATALOGED": "DONE", "QUARANTINED": "FAILED"}.get(status, "IN_PROGRESS")
+        stored = f"tasks/{part_job_id}/1"
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    UPDATE part_jobs SET status = :status, raw_up_axis = '+Y',
+                           raw_mesh_path = :raw, raw_tri_count = 197001
+                    WHERE id = :id
+                    """
+                ),
+                {"status": status, "raw": f"{stored}/raw.glb", "id": part_job_id},
+            )
+            conn.execute(
+                text("UPDATE jobs SET status = :status, confirmed_mode = 'single' WHERE id = :id"),
+                {"status": job_status, "id": job_id},
+            )
+            if status == "CATALOGED":
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO assets (part_job_id, glb_path, fbx_path, thumbnail_path,
+                                            tris_before, tris_after, bytes_before, bytes_after,
+                                            output_licence)
+                        VALUES (:id, :glb, :fbx, :png, 197001, 19399, 4400000, 301000, 'CC0-1.0')
+                        """
+                    ),
+                    {
+                        "id": part_job_id,
+                        "glb": f"{stored}/asset.glb",
+                        "fbx": f"{stored}/asset.fbx",
+                        "png": f"{stored}/turntable.png",
+                    },
+                )
+
+    return finish

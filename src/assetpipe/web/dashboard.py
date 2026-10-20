@@ -1,0 +1,286 @@
+"""The dashboard: what the pipeline is doing and what it refused.
+
+Read-only. Every number is derived from the tables at request time, never
+stored: queue depth, worker liveness and classifier agreement would all go
+stale or become unrecomputable if they were kept as columns.
+
+Worker liveness: alive = active and seen within one lease length. A busy
+worker is seen on every renew, an idle one on its idle touch; a worker that
+was neither for a whole lease has stopped renewing anything it held, so the
+sweeper will reclaim its task.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import Any
+
+from flask import Blueprint, render_template
+from sqlalchemy import Connection, text
+
+from assetpipe.contract import CONTRACT_VERSION
+from assetpipe.web import services
+
+bp = Blueprint("dashboard", __name__)
+
+JOB_STATUSES = ("QUEUED", "CONCEPT_REVIEW", "IN_PROGRESS", "DONE", "KILLED", "FAILED")
+STAGES = ("concept", "mesh", "normalize", "validate", "optimize", "catalog")
+RECENT_JOBS = 50
+RECENT_DEAD = 20
+# Below this many jobs a rate is noise: show the count, withhold the percentage.
+MIN_REPORTED = 30
+
+
+@dataclass(frozen=True)
+class Rate:
+    hits: int
+    n: int
+
+    @property
+    def percent(self) -> float | None:
+        """None until there are enough jobs for the number to mean something."""
+        if self.n < MIN_REPORTED:
+            return None
+        return 100 * self.hits / self.n
+
+
+@bp.get("/dashboard")
+def dashboard() -> str:
+    svc = services()
+    with svc.engine.connect() as conn:
+        queue = _queue_by_stage(conn)
+        clauses = _clause_results(conn)
+        page = {
+            "jobs_by_status": _jobs_by_status(conn),
+            "queue": queue,
+            "queue_totals": {
+                k: sum(row[k] for row in queue) for k in ("ready", "delayed", "leased", "dead")
+            },
+            "workers": _workers(conn, svc.settings.lease_seconds),
+            "quarantined": _quarantined(conn),
+            "dead_tasks": _dead_tasks(conn),
+            "clauses": clauses,
+            "classifier": _classifier(conn),
+            "recent_jobs": _recent_jobs(conn),
+            "cost": _cost(conn),
+        }
+    page["chart_data"] = _chart_data(queue, clauses)
+    return render_template(
+        "dashboard.html", contract_version=CONTRACT_VERSION, min_reported=MIN_REPORTED, **page
+    )
+
+
+def _jobs_by_status(conn: Connection) -> dict[str, int]:
+    counts = dict(conn.execute(text("SELECT status, count(*) FROM jobs GROUP BY status")).all())
+    return {status: counts.get(status, 0) for status in JOB_STATUSES}
+
+
+def _queue_by_stage(conn: Connection) -> list[dict[str, Any]]:
+    """Per stage: ready to claim, waiting out a backoff, running, and dead."""
+    rows = conn.execute(
+        text(
+            """
+            SELECT stage,
+                   count(*) FILTER (WHERE status = 'queued' AND run_after <= now()) AS ready,
+                   count(*) FILTER (WHERE status = 'queued' AND run_after > now()) AS delayed,
+                   count(*) FILTER (WHERE status = 'leased') AS leased,
+                   count(*) FILTER (WHERE status = 'dead') AS dead
+            FROM tasks GROUP BY stage
+            """
+        )
+    ).mappings().all()
+    by_stage = {row["stage"]: row for row in rows}
+    empty = {"ready": 0, "delayed": 0, "leased": 0, "dead": 0}
+    return [{"stage": stage, **{k: by_stage.get(stage, empty)[k] for k in empty}} for stage in STAGES]
+
+
+def _workers(conn: Connection, lease_seconds: float) -> list[dict[str, Any]]:
+    """Workers seen in the last day; older ones are history, however they ended.
+
+    An alive worker is always in the window (it is seen every heartbeat). A
+    worker killed without deregistering stays 'active' in its row forever, so
+    status alone cannot be the filter.
+    """
+    rows = conn.execute(
+        text(
+            """
+            SELECT w.id, w.hostname, w.pid, w.status, w.started_at, w.last_seen_at,
+                   w.status = 'active'
+                       AND w.last_seen_at > now() - make_interval(secs => :lease) AS fresh,
+                   t.stage AS task_stage, t.job_id AS task_job_id
+            FROM workers w
+            LEFT JOIN tasks t ON t.lease_owner = w.id AND t.status = 'leased'
+            WHERE w.last_seen_at > now() - interval '1 day'
+            ORDER BY w.status = 'active' DESC, w.last_seen_at DESC
+            """
+        ),
+        {"lease": lease_seconds},
+    ).mappings().all()
+    return [
+        {
+            **row,
+            "state": "stopped" if row["status"] == "stopped"
+            else "alive" if row["fresh"] else "presumed dead",
+        }
+        for row in rows
+    ]
+
+
+def _quarantined(conn: Connection) -> list[dict[str, Any]]:
+    """Each quarantined part with the hard clauses that refused it."""
+    rows = conn.execute(
+        text(
+            """
+            SELECT p.id AS part_id, p.job_id, p.updated_at, j.prompt, j.profile,
+                   v.clause, v.detail
+            FROM part_jobs p
+            JOIN jobs j ON j.id = p.job_id
+            LEFT JOIN validation_results v
+                   ON v.part_job_id = p.id AND NOT v.passed AND v.severity = 'hard'
+            WHERE p.status = 'QUARANTINED'
+            ORDER BY p.updated_at DESC, v.clause
+            """
+        )
+    ).mappings().all()
+    parts: dict[Any, dict[str, Any]] = {}
+    for row in rows:
+        part = parts.setdefault(
+            row["part_id"],
+            {k: row[k] for k in ("part_id", "job_id", "updated_at", "prompt", "profile")}
+            | {"failed": []},
+        )
+        if row["clause"] is not None:
+            part["failed"].append({"clause": row["clause"], "detail": row["detail"] or {}})
+    return list(parts.values())
+
+
+def _dead_tasks(conn: Connection) -> list[Any]:
+    return conn.execute(
+        text(
+            """
+            SELECT t.id, t.stage, t.attempts, t.last_error, t.finished_at, t.job_id, j.prompt
+            FROM tasks t JOIN jobs j ON j.id = t.job_id
+            WHERE t.status = 'dead'
+            ORDER BY t.finished_at DESC
+            LIMIT :limit
+            """
+        ),
+        {"limit": RECENT_DEAD},
+    ).all()
+
+
+def _clause_results(conn: Connection) -> list[dict[str, Any]]:
+    """Runs and passes per clause and severity, under the current contract only.
+
+    Severity is part of the key: a clause a profile relaxes is recorded as a
+    warning for that profile and stays hard for the others.
+    """
+    rows = conn.execute(
+        text(
+            """
+            SELECT clause, severity, max(detail->>'title') AS title,
+                   count(*) AS runs, count(*) FILTER (WHERE passed) AS passed
+            FROM validation_results
+            WHERE contract_version = :version
+            GROUP BY clause, severity
+            ORDER BY clause, severity
+            """
+        ),
+        {"version": CONTRACT_VERSION},
+    ).mappings().all()
+    return [{**row, "failed": row["runs"] - row["passed"]} for row in rows]
+
+
+def _classifier(conn: Connection) -> dict[str, Any]:
+    """Agreement with the human at the concept gate, per classifier version.
+
+    Only jobs where both the suggestion and the confirmation exist count: a
+    null suggestion means not run, failed, or awaiting the gate, and none of
+    those is a disagreement.
+    """
+    by_version = conn.execute(
+        text(
+            """
+            SELECT classifier_version AS version, count(*) AS n,
+                   count(*) FILTER (WHERE suggested_mode = confirmed_mode) AS agreed
+            FROM jobs
+            WHERE suggested_mode IS NOT NULL AND confirmed_mode IS NOT NULL
+            GROUP BY classifier_version
+            ORDER BY classifier_version
+            """
+        )
+    ).all()
+    statuses = dict(
+        conn.execute(text("SELECT classifier_status, count(*) FROM jobs GROUP BY 1")).all()
+    )
+    promotions = conn.execute(
+        text(
+            """
+            SELECT count(*) FILTER (WHERE confirmed_mode = 'single') AS singles,
+                   count(*) FILTER (WHERE promoted_to_kit_at IS NOT NULL) AS promoted
+            FROM jobs
+            """
+        )
+    ).one()
+    return {
+        "versions": [(row.version, Rate(row.agreed, row.n)) for row in by_version],
+        "not_run": statuses.get("not_run", 0),
+        "failed": statuses.get("failed", 0),
+        "ok": statuses.get("ok", 0),
+        "promotions": Rate(promotions.promoted, promotions.singles),
+    }
+
+
+def _recent_jobs(conn: Connection) -> list[Any]:
+    """The newest jobs, each with its part's status and the task it waits on."""
+    return conn.execute(
+        text(
+            """
+            SELECT j.id, j.prompt, j.status, j.profile, j.created_at,
+                   p.status AS part_status, t.stage AS task_stage, t.status AS task_status
+            FROM jobs j
+            LEFT JOIN part_jobs p ON p.job_id = j.id AND p.ordinal = 0
+            LEFT JOIN LATERAL (
+                SELECT stage, status FROM tasks
+                WHERE job_id = j.id AND status IN ('queued', 'leased')
+                ORDER BY created_at DESC LIMIT 1
+            ) t ON true
+            ORDER BY j.created_at DESC
+            LIMIT :limit
+            """
+        ),
+        {"limit": RECENT_JOBS},
+    ).all()
+
+
+def _cost(conn: Connection) -> dict[str, Any]:
+    return dict(
+        conn.execute(text("SELECT kind, sum(quantity) FROM cost_events GROUP BY kind")).all()
+    )
+
+
+def _chart_data(queue: list[dict[str, Any]], clauses: list[dict[str, Any]]) -> dict[str, Any]:
+    """The same numbers as the tables, shaped for dashboard.js."""
+    per_clause: dict[str, dict[str, int]] = defaultdict(
+        lambda: {"passed": 0, "failed_hard": 0, "failed_warning": 0}
+    )
+    for row in clauses:
+        counts = per_clause[row["clause"]]
+        counts["passed"] += row["passed"]
+        counts[f"failed_{row['severity']}"] += row["failed"]
+    return {
+        "queue": {
+            "labels": [row["stage"] for row in queue],
+            "ready": [row["ready"] for row in queue],
+            "delayed": [row["delayed"] for row in queue],
+            "leased": [row["leased"] for row in queue],
+        },
+        "clauses": {
+            "labels": list(per_clause),
+            **{
+                key: [counts[key] for counts in per_clause.values()]
+                for key in ("passed", "failed_hard", "failed_warning")
+            },
+        },
+    }

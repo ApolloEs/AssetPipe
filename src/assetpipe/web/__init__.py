@@ -1,4 +1,4 @@
-"""The web app: job submission API, human gates, and files from storage.
+"""The web app: job submission API, human gates, catalog, dashboard, and files from storage.
 
     flask --app assetpipe.web:create_app run
 
@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from flask import Flask, current_app, redirect, send_from_directory, url_for
-from sqlalchemy import Engine
+from sqlalchemy import Engine, text
 
 from assetpipe.config import Settings, get_settings
 from assetpipe.db.engine import get_engine
@@ -59,15 +59,32 @@ def create_app(
     app.extensions["assetpipe"] = Services(settings, engine, providers)
 
     # Imported here: the blueprints import services() from this module.
-    from assetpipe.web import api, gates
+    from assetpipe.web import api, catalog, dashboard, gates
+    from assetpipe.web.format import FILTERS
 
     app.register_blueprint(api.bp)
     app.register_blueprint(gates.bp)
+    app.register_blueprint(catalog.bp)
+    app.register_blueprint(dashboard.bp)
+    app.jinja_env.filters.update(FILTERS)
+
+    @app.context_processor
+    def waiting_at_gates() -> dict[str, dict[str, int]]:
+        """The nav shows how much is waiting for a person, on every page."""
+        with engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT (SELECT count(*) FROM jobs WHERE status = 'CONCEPT_REVIEW') AS concept,
+                           (SELECT count(*) FROM part_jobs WHERE status = 'ASSET_REVIEW') AS asset
+                    """
+                )
+            ).one()
+        return {"waiting": {"concept": row.concept, "asset": row.asset}}
 
     @app.get("/")
     def index():
-        # Until the dashboard exists, the first thing to look at is the first gate.
-        return redirect(url_for("gates.concept_gate"))
+        return redirect(url_for("dashboard.dashboard"))
 
     @app.get("/files/<path:stored>")
     def files(stored: str):

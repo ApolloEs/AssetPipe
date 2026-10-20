@@ -11,10 +11,16 @@
   <header class="top">
     <a class="brand" href="{{ url_for('index') }}">Assetpipe</a>
     <nav>
-      <a href="{{ url_for('gates.concept_gate') }}"
-         {% if request.endpoint == 'gates.concept_gate' %}aria-current="page"{% endif %}>Concept gate</a>
-      <a href="{{ url_for('gates.asset_gate') }}"
-         {% if request.endpoint == 'gates.asset_gate' %}aria-current="page"{% endif %}>Asset gate</a>
+      {% for endpoint, label, count in [
+           ('dashboard.dashboard', 'Dashboard', None),
+           ('catalog.catalog', 'Catalog', None),
+           ('gates.concept_gate', 'Concept gate', waiting.concept),
+           ('gates.asset_gate', 'Asset gate', waiting.asset),
+         ] %}
+      <a href="{{ url_for(endpoint) }}"
+         {% if request.endpoint == endpoint %}aria-current="page"{% endif %}>{{ label }}
+        {%- if count %} <span class="count" aria-label="{{ count }} waiting">{{ count }}</span>{% endif %}</a>
+      {% endfor %}
     </nav>
   </header>
 

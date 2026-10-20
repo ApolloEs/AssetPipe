@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% from "_macros.html" import badge, detail_list, when %}
+{% block title %}Job{% endblock %}
+
+{% block head %}
+{% if parts | selectattr('glb_path') | list %}
+<script type="module" src="{{ url_for('static', filename='vendor/model-viewer-4.4.0/model-viewer.min.js') }}"></script>
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<header class="card-head">
+  <h1>{{ job.prompt }}</h1>
+  <p class="meta">{{ badge(job.status) }} <span class="mono">{{ job.id }}</span></p>
+</header>
+
+<section class="card" aria-labelledby="provenance-h">
+  <h2 id="provenance-h">Provenance</h2>
+  <dl class="facts">
+    <div><dt>Profile</dt><dd>{{ job.profile }}</dd></div>
+    <div><dt>Declared size</dt><dd>{{ job.declared_size_meters }} m</dd></div>
+    <div><dt>Provider</dt><dd>{{ job.provider }}</dd></div>
+    <div><dt>Model version</dt><dd class="mono">{{ job.provider_model_version or '–' }}</dd></div>
+    <div><dt>Seed</dt><dd class="mono">{{ job.seed }}</dd></div>
+    <div><dt>Mode</dt><dd>requested {{ job.requested_mode }}
+      · suggested {{ job.suggested_mode or '–' }}
+      <span class="muted">(classifier {{ job.classifier_status }}{% if job.classifier_version %}, {{ job.classifier_version }}{% endif %})</span>
+      · confirmed {{ job.confirmed_mode or '–' }}</dd></div>
+    <div><dt>Submitted</dt><dd>{{ when(job.created_at) }}</dd></div>
+    <div><dt>Last change</dt><dd>{{ when(job.updated_at) }}</dd></div>
+    <div><dt>Cost</dt><dd>
+      {% for c in cost %}<span class="cost">{{ c.quantity | thousands }} {{ c.kind | replace('_', ' ') }}{% if c.cost_usd is not none %} (${{ '%.2f' | format(c.cost_usd) }}){% endif %}</span>{% if not loop.last %} · {% endif %}
+      {% else %}none recorded{% endfor %}
+    </dd></div>
+  </dl>
+  {% if job.selected_concept_path %}
+  <figure class="concept concept-small">
+    <img src="{{ url_for('files', stored=job.selected_concept_path) }}" alt="Approved concept">
+    <figcaption>Approved concept</figcaption>
+  </figure>
+  {% endif %}
+</section>
+
+<section class="card" aria-labelledby="decisions-h">
+  <h2 id="decisions-h">Gate decisions</h2>
+  {% if decisions %}
+  <ol class="timeline">
+    {% for d in decisions %}
+    <li>
+      <p><strong>{{ d.gate }} gate: {{ d.decision }}</strong>
+        <span class="muted">by {{ d.decided_by }}, {{ when(d.decided_at) }}</span></p>
+      {% if d.confirmed_mode %}<p>Confirmed mode: {{ d.confirmed_mode }}</p>{% endif %}
+      {% if d.gate == 'asset' and d.subject.up_axis %}<p>Up axis: <span class="mono">{{ d.subject.up_axis }}</span>
+        {% if d.subject.provider_up_axis and d.subject.provider_up_axis != d.subject.up_axis %}<span class="muted">(the generator reported {{ d.subject.provider_up_axis }})</span>{% endif %}</p>{% endif %}
+      {% if d.gate == 'concept' and d.decision != 'accept' %}<p class="muted">Prompt then: {{ d.subject.prompt }}</p>{% endif %}
+      {% if d.reason %}<blockquote>{{ d.reason }}</blockquote>{% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  <p class="empty">No decision yet.</p>
+  {% endif %}
+</section>
+
+{% for part in parts %}
+<section class="card" aria-labelledby="part-{{ part.id }}">
+  <header class="card-head">
+    <h2 id="part-{{ part.id }}">Part: {{ part.name }}</h2>
+    <p class="meta">{{ badge(part.status) }} <span class="mono">{{ part.id }}</span></p>
+  </header>
+
+  {% if part.glb_path %}
+  <div class="review">
+    <model-viewer src="{{ url_for('files', stored=part.glb_path) }}"
+                  alt="Shipped asset for {{ job.prompt }}"
+                  camera-controls auto-rotate shadow-intensity="1"></model-viewer>
+    <div class="shipped">
+      <div class="turntable" tabindex="0" style="background-image: url('{{ url_for('files', stored=part.thumbnail_path) }}')"
+           role="img" aria-label="Turntable render"></div>
+      <dl class="before-after">
+        <div><dt>Triangles</dt><dd>{{ part.tris_before | thousands }} → <strong>{{ part.tris_after | thousands }}</strong></dd></div>
+        <div><dt>Size</dt><dd>{{ part.bytes_before | filesize }} → <strong>{{ part.bytes_after | filesize }}</strong></dd></div>
+        <div><dt>Licence</dt><dd>{{ part.output_licence }}</dd></div>
+        <div><dt>Cataloged</dt><dd>{{ when(part.cataloged_at) }}</dd></div>
+      </dl>
+      <p class="downloads">
+        <a href="{{ url_for('files', stored=part.glb_path) }}" download="{{ job.prompt | slug }}.glb">Download GLB</a>
+        {% if part.fbx_path %}<a href="{{ url_for('files', stored=part.fbx_path) }}" download="{{ job.prompt | slug }}.fbx">Download FBX</a>{% endif %}
+      </p>
+    </div>
+  </div>
+  {% else %}
+  <p class="meta">
+    <span>raw: {{ part.raw_tri_count | thousands }} triangles</span>
+    {% if part.normalized_tri_count %}<span>normalized: {{ part.normalized_tri_count | thousands }}</span>{% endif %}
+    <span>up axis: {{ part.raw_up_axis or 'unknown' }}</span>
+  </p>
+  {% endif %}
+
+  {% for run in runs.get(part.id, []) %}
+  <details class="run" {% if part.status == 'QUARANTINED' or loop.last %}open{% endif %}>
+    <summary><strong>{{ run.stage }}</strong> · {{ when(run.created_at) }}
+      · profile {{ run.profile }} <span class="mono muted">{{ (run.fingerprint or '')[:12] }}</span>
+      · contract v{{ run.contract_version }}</summary>
+    <div class="table-scroll"><table>
+      <thead><tr><th>Clause</th><th>Severity</th><th>Result</th><th>Measured</th></tr></thead>
+      <tbody>
+      {% for r in run.results %}
+        <tr>
+          <td><span class="mono">{{ r.clause }}</span> <span class="muted">{{ r.detail.title }}</span></td>
+          <td>{{ r.severity }}</td>
+          <td>{% if r.passed %}{{ badge('passed') }}{% else %}{{ badge('failed' if r.severity == 'hard' else 'warning') }}{% endif %}</td>
+          <td>{{ detail_list(r.detail) }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </details>
+  {% endfor %}
+</section>
+{% endfor %}
+
+<section class="card" aria-labelledby="tasks-h">
+  <h2 id="tasks-h">Tasks</h2>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Stage</th><th>Status</th><th>Attempts</th><th>Last error</th><th>Created</th><th>Finished</th></tr></thead>
+    <tbody>
+    {% for t in tasks %}
+      <tr>
+        <td>{{ t.stage }}</td>
+        <td>{{ badge(t.status) }}</td>
+        <td>{{ t.attempts }} / {{ t.max_attempts }}</td>
+        <td class="mono error-text">{{ (t.last_error or '') | truncate(200) }}</td>
+        <td>{{ when(t.created_at) }}</td>
+        <td>{{ when(t.finished_at) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endblock %}

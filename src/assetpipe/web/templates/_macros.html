@@ -1,0 +1,24 @@
+{# Shared by the dashboard, the catalog and the job page. #}
+
+{% macro badge(status) -%}
+<span class="badge badge-{{ status | tone }}">{{ status }}</span>
+{%- endmacro %}
+
+{% macro detail_list(detail) -%}
+{% set items = detail | clause_detail %}
+{% if items %}
+<dl class="detail">
+  {% for label, value in items %}
+  <div><dt>{{ label }}</dt><dd class="mono">{{ value }}</dd></div>
+  {% endfor %}
+</dl>
+{% endif %}
+{%- endmacro %}
+
+{% macro when(ts) -%}
+{% if ts %}<time datetime="{{ ts.isoformat() }}">{{ ts.strftime('%Y-%m-%d %H:%M:%S') }}</time>{% else %}–{% endif %}
+{%- endmacro %}
+
+{% macro job_link(job_id, prompt) -%}
+<a href="{{ url_for('catalog.job', job_id=job_id) }}">{{ prompt | truncate(80) }}</a>
+{%- endmacro %}

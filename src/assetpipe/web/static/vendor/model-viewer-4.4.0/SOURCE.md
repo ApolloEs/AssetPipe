@@ -9,6 +9,8 @@ Vendored instead of loaded from a CDN so the gates work offline and the version
 only changes when this folder does. To upgrade, add a new versioned folder and
 point `templates/base.html` at it.
 
-Not yet vendored: the Draco, KTX2 and meshopt decoders model-viewer downloads at
-runtime for compressed models. The asset gate shows raw, uncompressed GLBs, so it
-does not need them. The catalog preview of gltfpack output will.
+Not vendored: the Draco, KTX2 and meshopt decoders model-viewer downloads at
+runtime for compressed models. The asset gate shows raw, uncompressed GLBs, and
+the catalog shows gltfpack output that is quantized only (KHR_mesh_quantization,
+which three.js reads natively), so neither needs them. Turning on gltfpack's
+compression (`-cc`, `-tc`) would.

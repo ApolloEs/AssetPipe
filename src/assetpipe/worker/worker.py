@@ -34,6 +34,7 @@ from assetpipe.queue.tasks import (
     fail,
     register_worker,
     stop_worker,
+    touch_worker,
 )
 from assetpipe.worker.stage import Aborted, Stage, StageContext
 
@@ -165,10 +166,17 @@ def run_forever(
     )
     log.info("worker %s started", settings.worker_id)
 
+    last_touch = time.monotonic()
     try:
         while not stop.is_set():
             try:
                 worked = run_once(engine, settings, stages)
+                # Idle: say so, once per heartbeat interval, so the dashboard
+                # can tell an idle worker from a dead one.
+                if not worked and time.monotonic() - last_touch >= settings.heartbeat_seconds:
+                    with engine.begin() as conn:
+                        touch_worker(conn, settings.worker_id)
+                    last_touch = time.monotonic()
             except Exception:
                 # e.g. the database is down. never let one bad pass end the worker
                 log.exception("worker loop error, backing off...")

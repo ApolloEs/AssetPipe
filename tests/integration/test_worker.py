@@ -233,3 +233,38 @@ def test_run_forever_works_until_stopped_then_deregisters(
             text("SELECT status FROM workers WHERE id = :id"), {"id": WORKER_A}
         ).scalar_one()
     assert status == "stopped"
+
+
+def test_an_idle_worker_keeps_reporting_it_is_alive(engine: Engine, settings: Settings) -> None:
+    """Without this an idle worker looks as dead as a crashed one on the dashboard."""
+
+    def worker_times():
+        with engine.connect() as conn:
+            return conn.execute(
+                text(
+                    "SELECT started_at, last_seen_at > now() - interval '1 minute' AS recent "
+                    "FROM workers WHERE id = :id"
+                ),
+                {"id": WORKER_A},
+            ).one()
+
+    registered_at = worker_times().started_at
+    stop = threading.Event()
+    worker = threading.Thread(
+        target=run_forever, args=(engine, settings, {}), kwargs={"stop": stop, "idle_sleep": 0.1}
+    )
+    worker.start()
+    try:
+        # Age the row only after run_forever re-registered, or the register would refresh it.
+        assert wait_for(lambda: worker_times().started_at > registered_at)
+        with engine.begin() as conn:
+            conn.execute(
+                text("UPDATE workers SET last_seen_at = now() - interval '1 hour' WHERE id = :id"),
+                {"id": WORKER_A},
+            )
+        assert not worker_times().recent
+        # heartbeat_seconds is 1 in the test settings.
+        assert wait_for(lambda: worker_times().recent, timeout=settings.heartbeat_seconds + 3)
+    finally:
+        stop.set()
+        worker.join(timeout=5)

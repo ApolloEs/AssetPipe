@@ -110,6 +110,17 @@ def stop_worker(conn: Connection, worker_id: str) -> None:
         {"id": worker_id},
     )
 
+def touch_worker(conn: Connection, worker_id: str) -> None:
+    """An idle worker is still alive. renew() does this for a busy one.
+
+    Without it an idle worker's last_seen_at goes as stale as a crashed one's,
+    and the dashboard could not tell them apart.
+    """
+    conn.execute(
+        text("UPDATE workers SET last_seen_at = now() WHERE id = :id AND status = 'active'"),
+        {"id": worker_id},
+    )
+
 
 # TASKS--------------------------------------------------------------------------------------
 

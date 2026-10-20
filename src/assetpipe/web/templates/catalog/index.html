@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "_macros.html" import when %}
+{% block title %}Catalog{% endblock %}
+
+{% block content %}
+<h1>Catalog</h1>
+<p class="lead">Every asset that passed the contract. Hover a turntable to spin it.</p>
+
+{% if assets %}
+<ul class="catalog">
+  {% for a in assets %}
+  <li class="asset-card">
+    <a class="turntable" href="{{ url_for('catalog.job', job_id=a.job_id) }}"
+       style="background-image: url('{{ url_for('files', stored=a.thumbnail_path) }}')">
+      <span class="visually-hidden">{{ a.prompt }}: details</span>
+    </a>
+    <div class="asset-body">
+      <h2><a href="{{ url_for('catalog.job', job_id=a.job_id) }}">{{ a.prompt | truncate(70) }}</a></h2>
+      <p class="meta">
+        <span>{{ a.profile }}</span>
+        <span>{{ a.declared_size_meters }} m</span>
+        {% if a.warnings %}<span class="badge badge-attention" title="Warning clauses that failed">warnings: {{ a.warnings | join(', ') }}</span>{% endif %}
+      </p>
+      <dl class="before-after">
+        <div><dt>Triangles</dt><dd>{{ a.tris_before | thousands }} → <strong>{{ a.tris_after | thousands }}</strong></dd></div>
+        <div><dt>Size</dt><dd>{{ a.bytes_before | filesize }} → <strong>{{ a.bytes_after | filesize }}</strong></dd></div>
+      </dl>
+      <p class="downloads">
+        <a href="{{ url_for('files', stored=a.glb_path) }}" download="{{ a.prompt | slug }}.glb">GLB</a>
+        {% if a.fbx_path %}<a href="{{ url_for('files', stored=a.fbx_path) }}" download="{{ a.prompt | slug }}.fbx">FBX</a>{% endif %}
+        <span class="muted">{{ a.output_licence }} · {{ when(a.created_at) }}</span>
+      </p>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<p class="empty">Nothing has been cataloged yet. Assets appear here once they pass the contract and are optimized.</p>
+{% endif %}
+{% endblock %}

@@ -29,6 +29,19 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/assets -ContentType "a
 
 Then decide at the concept gate and the asset gate in the browser.
 
+### What's in the browser
+
+- **Dashboard** (`/`): what waits at each gate, queue depth per stage, which
+  workers are alive, quarantined parts with the clauses that refused them, dead
+  tasks with their errors, contract results per clause, classifier agreement
+  (shown from 30 jobs), cost. Refreshes every 15 seconds.
+- **Catalog** (`/catalog`): every asset that passed, with a turntable that spins
+  on hover, before/after numbers, and GLB and FBX downloads.
+- **Job page** (`/jobs/<id>`): one job's whole provenance: prompt, seed,
+  provider and model version, every gate decision and its reason, each contract
+  run clause by clause, the tasks and their errors, cost, and the shipped model.
+- **Concept gate** and **asset gate**: the two human decisions.
+
 | Command | What it does |
 |---|---|
 | `docker compose up -d --scale worker=3` | run three workers |
