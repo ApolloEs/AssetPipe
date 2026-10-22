@@ -40,3 +40,15 @@ def test_every_problem_is_reported_at_once() -> None:
     assert "DATABASE_URL is required" in message
     assert "LEASE_SECONDS must be an integer" in message
     assert "SWEEP_SECONDS must be positive" in message
+
+
+def test_the_classifier_settings_default_to_offline() -> None:
+    settings = load_settings(BASE)
+    assert settings.anthropic_api_key is None
+    assert settings.classifier_model == "claude-haiku-5-5"
+
+
+def test_the_api_key_never_appears_in_repr() -> None:
+    settings = load_settings({**BASE, "ANTHROPIC_API_KEY": "sk-ant-secret"})
+    assert settings.anthropic_api_key == "sk-ant-secret"
+    assert "sk-ant-secret" not in repr(settings)

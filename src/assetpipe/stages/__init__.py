@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from assetpipe.classifier.base import Classifier
 from assetpipe.providers.base import Provider
 from assetpipe.worker.stage import Stage
 
@@ -15,13 +16,14 @@ def provider_for(providers: Mapping[str, Provider], name: str) -> Provider:
         raise LookupError(f"no provider named {name!r}")
     return provider
 
-def build_stages(providers: Mapping[str, Provider]) -> dict[str, Stage]:
+def build_stages(providers: Mapping[str, Provider], classifier: Classifier) -> dict[str, Stage]:
     """Every stage this codebase can run, keyed by tasks.stage
     
     A worker claims only these, so a task for a stage not written yet awaits in the queue instead of failing
     """
     # each stage module imports provider_for from this module
     from assetpipe.stages.catalog import make_catalog_stage
+    from assetpipe.stages.classify import make_classify_stage
     from assetpipe.stages.concept import make_concept_stage
     from assetpipe.stages.mesh import make_mesh_stage
     from assetpipe.stages.normalize import normalize
@@ -30,6 +32,7 @@ def build_stages(providers: Mapping[str, Provider]) -> dict[str, Stage]:
 
     return {
         "concept": make_concept_stage(providers),
+        "classify": make_classify_stage(classifier),  # text only, beside concept
         "mesh": make_mesh_stage(providers),
         "normalize": normalize,  # no provider: from here on the pipeline works on files
         "validate": make_validate_stage(providers),  # only for the output licence

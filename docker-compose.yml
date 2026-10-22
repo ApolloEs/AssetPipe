@@ -19,6 +19,9 @@ x-app: &app
   environment:
     # Inside Docker's network the database is "postgres" on its own port 5432.
     DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PW}@postgres:5432/${POSTGRES_DB}?connect_timeout=5
+    # Optional, read by the worker's classifier. Empty: the offline keyword
+    # classifier suggests instead, and nothing leaves the machine.
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
   volumes:
     - storage:/data/storage
 

@@ -186,7 +186,10 @@ def test_a_relaxed_clause_is_counted_apart_from_its_hard_runs(
 
 
 def test_classifier_agreement_is_withheld_until_there_are_enough_jobs(engine: Engine, client) -> None:
-    ran = {"classifier_status": "ok", "classifier_version": "v1", "confirmed_mode": "single"}
+    ran = {
+        "classifier_status": "ok", "classifier_version": "v1", "confirmed_mode": "single",
+        "suggested_profile": "prop",
+    }
     add_jobs(engine, MIN_REPORTED - 2, suggested_mode="single", **ran)
     add_jobs(engine, 1, suggested_mode="kit", **ran)  # one disagreement
     add_jobs(engine, 5)  # never classified: not in any denominator
@@ -198,14 +201,15 @@ def test_classifier_agreement_is_withheld_until_there_are_enough_jobs(engine: En
 
     add_jobs(engine, 1, suggested_mode="single", **ran)
     html = section(page(client), "classifier-h")
-    # 29 of 30 agreed
-    assert f"<strong>97%</strong> of {MIN_REPORTED} jobs" in html
+    # 29 of 30 agreed on the mode, all 30 on the profile
+    assert f"mode <strong>97%</strong> of {MIN_REPORTED} jobs" in html
+    assert f"profile <strong>100%</strong> of {MIN_REPORTED} jobs" in html
 
 
 def test_each_classifier_version_has_its_own_rate(engine: Engine, client) -> None:
     for version, n in (("v1", MIN_REPORTED), ("v2", 3)):
         add_jobs(
-            engine, n, suggested_mode="single", classifier_status="ok",
+            engine, n, suggested_mode="single", suggested_profile="prop", classifier_status="ok",
             classifier_version=version, confirmed_mode="single",
         )
 
@@ -215,11 +219,42 @@ def test_each_classifier_version_has_its_own_rate(engine: Engine, client) -> Non
 
 
 def test_a_suggestion_still_awaiting_the_gate_is_not_counted(engine: Engine, client) -> None:
-    add_jobs(engine, 2, suggested_mode="single", classifier_status="ok", classifier_version="v1")
+    add_jobs(
+        engine, 2, suggested_mode="single", suggested_profile="prop", classifier_status="ok",
+        classifier_version="v1",
+    )
 
     html = section(page(client), "classifier-h")
-    assert "No job has both a suggestion and a confirmed mode yet." in html
+    assert "No job has both a suggestion and a decision at the gate yet." in html
     assert "suggested: 2" in html
+
+
+def test_the_profile_rate_counts_profiles_changed_at_the_gate(engine: Engine, client) -> None:
+    ran = {
+        "classifier_status": "ok", "classifier_version": "v1", "confirmed_mode": "single",
+        "suggested_mode": "single",
+    }
+    add_jobs(engine, MIN_REPORTED - 3, suggested_profile="prop", **ran)
+    add_jobs(engine, 3, suggested_profile="foliage", **ran)  # the gate chose prop instead
+
+    html = section(page(client), "classifier-h")
+    assert f"mode <strong>100%</strong> of {MIN_REPORTED} jobs" in html
+    assert f"profile <strong>90%</strong> of {MIN_REPORTED} jobs" in html
+
+
+def test_recent_jobs_show_a_requested_profile_until_the_gate(engine: Engine, client) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                INSERT INTO jobs (idempotency_key, prompt, requested_profile, declared_size_meters,
+                                  provider, seed, requested_mode)
+                VALUES ('k', 'a fern', 'foliage', 1, 'fixture', 1, 'single')
+                """
+            )
+        )
+    recent = section(page(client), "recent-h")
+    assert 'foliage <span class="muted">requested</span>' in recent
 
 
 def test_recent_jobs_show_the_task_they_wait_on(

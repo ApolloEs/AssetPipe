@@ -3,8 +3,12 @@
     POST /assets        submit a job, idempotent on idempotency_key
     GET  /assets/<id>   a job's current state
 
-Submission writes the job and its concept task in one transaction
-then returns at once -> no worker needs to be running for a job to be accepted
+Submission writes the job, its concept task and its classify task in one
+transaction then returns at once -> no worker needs to be running for a job to be accepted
+
+The mode and the profile are each requested (the profile optionally), may be
+suggested by the classifier, and are confirmed at the concept gate. `profile`
+in the response is the confirmed one: null until the gate decides.
 """
 
 from __future__ import annotations
@@ -35,10 +39,12 @@ MAX_SEED = 2 ** 63 - 1 # job.seed is bigint
 
 # Compared on a repeated idempotency key. Seed only when the client sent one:
 # an omitted seed is chosen at random, and a retry would choose another
-COMPARED = ("prompt", "requested_mode", "profile", "declared_size_meters", "provider")
+COMPARED = ("prompt", "requested_mode", "requested_profile", "declared_size_meters", "provider")
 
 JOB_COLUMNS = """
-    id, status, prompt, requested_mode, confirmed_mode, profile, declared_size_meters, provider, seed, created_at, updated_at
+    id, status, prompt, requested_mode, suggested_mode, confirmed_mode,
+    requested_profile, suggested_profile, profile, classifier_status,
+    declared_size_meters, provider, seed, created_at, updated_at
 """
 
 
@@ -77,9 +83,12 @@ def validate(
     else:
         job["requested_mode"] = mode
 
+    # Optional: without one the gate pre-selects the classifier's suggestion
     profile = body.get("profile")
-    if not isinstance(profile, str) or not profile:
-        errors.append("profile is required")
+    if profile is None:
+        job["requested_profile"] = None
+    elif not isinstance(profile, str) or not profile:
+        errors.append("profile must be the name of a profile")
     else:
         # The real loader, not just "the file exists": a broken profile is
         # refused here rather than failing later inside Blender.
@@ -88,7 +97,7 @@ def validate(
         except ProfileError as exc:
             errors.append(str(exc))
         else:
-            job["profile"] = profile
+            job["requested_profile"] = profile
 
     size = body.get("declared_size_meters")
     # bool is a subclass of int in Python. reject true/false explicitly
@@ -124,8 +133,12 @@ def job_json(row: Row) -> dict[str, Any]:
         "status": row.status,
         "prompt": row.prompt,
         "mode": row.requested_mode,
+        "suggested_mode": row.suggested_mode,
         "confirmed_mode": row.confirmed_mode,
+        "requested_profile": row.requested_profile,
+        "suggested_profile": row.suggested_profile,
         "profile": row.profile,
+        "classifier_status": row.classifier_status,
         "declared_size_meters": row.declared_size_meters,
         "provider": row.provider,
         "seed": row.seed,
@@ -163,9 +176,10 @@ def submit() -> tuple[Response, int] | tuple[Response, int, dict[str, str]]:
         new_id = conn.execute(
             text(
                 """
-                INSERT INTO jobs (idempotency_key, prompt, profile, declared_size_meters,
+                INSERT INTO jobs (idempotency_key, prompt, requested_profile, declared_size_meters,
                                     provider, seed, requested_mode)
-                VALUES (:idempotency_key, :prompt, :profile, :declared_size_meters, :provider, :seed, :requested_mode)
+                VALUES (:idempotency_key, :prompt, :requested_profile, :declared_size_meters,
+                        :provider, :seed, :requested_mode)
                 ON CONFLICT (idempotency_key) DO NOTHING
                 RETURNING id
                 """
@@ -174,7 +188,9 @@ def submit() -> tuple[Response, int] | tuple[Response, int, dict[str, str]]:
         ).scalar_one_or_none()
 
         if new_id is not None:
+            # In parallel: the suggestion is usually ready before the candidates
             enqueue(conn, NewTask("concept", new_id))
+            enqueue(conn, NewTask("classify", new_id))
         row = _find_by_key(conn, job["idempotency_key"])
 
     if new_id is not None:

@@ -135,17 +135,16 @@
 
 <section class="card" aria-labelledby="classifier-h">
   <h2 id="classifier-h">Classifier agreement</h2>
-  <p class="lead">How often the suggested mode matched the mode confirmed at the concept gate. A rate is shown from {{ min_reported }} jobs.</p>
+  <p class="lead">How often the suggested mode and profile matched what was confirmed at the concept gate. A rate is shown from {{ min_reported }} jobs.</p>
+  {% macro rate_text(rate) %}{% if rate.percent is not none %}<strong>{{ "%.0f" | format(rate.percent) }}%</strong> of {{ rate.n }} jobs{% else %}{{ rate.n }} jobs, too few to report{% endif %}{% endmacro %}
   {% if classifier.versions %}
   <ul class="rates">
-    {% for version, rate in classifier.versions %}
-    <li><span class="mono">{{ version }}</span>:
-      {% if rate.percent is not none %}<strong>{{ "%.0f" | format(rate.percent) }}%</strong> of {{ rate.n }} jobs
-      {% else %}{{ rate.n }} jobs, too few to report{% endif %}</li>
+    {% for version, mode, profile in classifier.versions %}
+    <li><span class="mono">{{ version }}</span>: mode {{ rate_text(mode) }}; profile {{ rate_text(profile) }}</li>
     {% endfor %}
   </ul>
   {% else %}
-  <p class="empty">No job has both a suggestion and a confirmed mode yet.</p>
+  <p class="empty">No job has both a suggestion and a decision at the gate yet.</p>
   {% endif %}
   <p class="meta">
     <span>not run: {{ classifier.not_run }}</span>
@@ -170,7 +169,7 @@
         <td>{{ badge(j.status) }}</td>
         <td>{% if j.part_status %}{{ badge(j.part_status) }}{% else %}<span class="muted">–</span>{% endif %}</td>
         <td>{% if j.task_stage %}{{ j.task_stage }} <span class="muted">{{ 'running' if j.task_status == 'leased' else 'queued' }}</span>{% else %}<span class="muted">–</span>{% endif %}</td>
-        <td>{{ j.profile }}</td>
+        <td>{% if j.profile %}{{ j.profile }}{% elif j.requested_profile %}{{ j.requested_profile }} <span class="muted">requested</span>{% else %}<span class="muted">–</span>{% endif %}</td>
         <td>{{ when(j.created_at) }}</td>
       </tr>
     {% endfor %}

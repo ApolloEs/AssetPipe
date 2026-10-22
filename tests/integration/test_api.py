@@ -33,7 +33,7 @@ def count(engine: Engine, sql: str) -> int:
 # --- accepting a job --------------------------------------------------------------
 
 
-def test_a_valid_job_is_queued_with_its_concept_task(client, engine: Engine) -> None:
+def test_a_valid_job_is_queued_with_its_concept_and_classify_tasks(client, engine: Engine) -> None:
     response = client.post("/assets", json=submission(seed=7))
 
     assert response.status_code == 201
@@ -43,11 +43,23 @@ def test_a_valid_job_is_queued_with_its_concept_task(client, engine: Engine) -> 
         "QUEUED", "single", 7, "fixture",
     )
     assert job["declared_size_meters"] == 1.8
+    # The requested profile is kept apart: the confirmed one comes from the gate
+    assert (job["requested_profile"], job["profile"]) == ("prop", None)
+    assert (job["classifier_status"], job["suggested_mode"], job["suggested_profile"]) == (
+        "not_run", None, None,
+    )
     with engine.connect() as conn:
-        task = conn.execute(
-            text("SELECT stage, status FROM tasks WHERE job_id = :id"), {"id": job["id"]}
-        ).one()
-    assert tuple(task) == ("concept", "queued")
+        tasks = conn.execute(
+            text("SELECT stage, status FROM tasks WHERE job_id = :id ORDER BY stage"),
+            {"id": job["id"]},
+        ).all()
+    assert [tuple(t) for t in tasks] == [("classify", "queued"), ("concept", "queued")]
+
+
+def test_the_profile_is_optional(client) -> None:
+    response = client.post("/assets", json=submission(profile=...))
+    assert response.status_code == 201
+    assert response.get_json()["requested_profile"] is None
 
 
 def test_unspecified_mode_is_accepted_but_never_defaulted(client) -> None:
@@ -80,11 +92,15 @@ def test_a_retry_returns_the_same_job_and_pays_nothing_twice(client, engine: Eng
     assert (first.status_code, retry.status_code) == (201, 200)
     assert retry.get_json()["id"] == first.get_json()["id"]
     assert count(engine, "SELECT count(*) FROM jobs") == 1
-    assert count(engine, "SELECT count(*) FROM tasks") == 1
+    assert count(engine, "SELECT count(*) FROM tasks") == 2  # concept and classify
 
 
 @pytest.mark.parametrize(
-    "change", [{"prompt": "a different prompt"}, {"declared_size_meters": 2.5}, {"seed": 8}]
+    "change",
+    [
+        {"prompt": "a different prompt"}, {"declared_size_meters": 2.5}, {"seed": 8},
+        {"profile": "foliage"}, {"profile": None},  # None: the same body without a profile
+    ],
 )
 def test_a_key_reused_for_a_different_request_is_refused(client, change: dict) -> None:
     body = submission(seed=7)
@@ -113,7 +129,7 @@ def test_simultaneous_duplicates_create_one_job(app, engine: Engine) -> None:
     assert sorted(code for code, _ in results) == [200, 200, 200, 201]
     assert len({job_id for _, job_id in results}) == 1
     assert count(engine, "SELECT count(*) FROM jobs") == 1
-    assert count(engine, "SELECT count(*) FROM tasks") == 1
+    assert count(engine, "SELECT count(*) FROM tasks") == 2  # concept and classify
 
 
 # --- validation ----------------------------------------------------------------------
@@ -128,6 +144,8 @@ def test_simultaneous_duplicates_create_one_job(app, engine: Engine) -> None:
         ({"mode": "kit"}, "kit mode is not available"),
         ({"mode": "both"}, "mode is required"),
         ({"profile": "hero"}, "no profile named 'hero'"),
+        ({"profile": ""}, "profile must be the name of a profile"),
+        ({"profile": 3}, "profile must be the name of a profile"),
         ({"profile": "../../.env"}, "invalid profile name"),
         ({"declared_size_meters": 0}, "must be greater than 0"),
         ({"declared_size_meters": -2}, "must be greater than 0"),
@@ -149,7 +167,7 @@ def test_invalid_submissions_are_refused(client, engine: Engine, change: dict, m
 def test_every_problem_is_reported_at_once(client) -> None:
     response = client.post("/assets", json={"mode": "kit"})
     assert response.status_code == 422
-    assert len(response.get_json()["errors"]) >= 5  # prompt, key, kit, profile, size
+    assert len(response.get_json()["errors"]) >= 4  # prompt, key, kit, size (profile is optional)
 
 
 def test_a_provider_that_cannot_take_text_is_refused_up_front(

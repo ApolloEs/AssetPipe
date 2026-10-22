@@ -22,12 +22,23 @@ docker compose up -d              # builds the image the first time, then starts
 Open http://127.0.0.1:8000 (or your `FLASK_RUN_PORT`). Submit a job:
 
 ```powershell
-$body = @{ prompt = "a rusty cannon"; mode = "single"; profile = "prop";
+$body = @{ prompt = "a rusty cannon"; mode = "single";
            declared_size_meters = 1.8; idempotency_key = "try-1" } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/assets -ContentType "application/json" -Body $body
 ```
 
-Then decide at the concept gate and the asset gate in the browser.
+`profile` (`prop`, `foliage`) is optional, and so is a definite mode (`unspecified`
+is accepted). Then decide at the concept gate and the asset gate in the browser.
+
+### The classifier
+
+Every job is classified from its prompt alone, before any GPU work, beside the
+concept stage. It suggests a mode and a profile; the concept gate pre-selects
+what the submitter asked for, otherwise the suggestion, and a human confirms
+both. With `ANTHROPIC_API_KEY` set the worker asks `claude-haiku-5-5`; without
+one it matches the profiles' `keywords`. A failed classifier only means nothing
+is pre-selected. The dashboard shows how often each classifier version agreed
+with the gate.
 
 ### What's in the browser
 

@@ -17,15 +17,19 @@
 <section class="card" aria-labelledby="provenance-h">
   <h2 id="provenance-h">Provenance</h2>
   <dl class="facts">
-    <div><dt>Profile</dt><dd>{{ job.profile }}</dd></div>
     <div><dt>Declared size</dt><dd>{{ job.declared_size_meters }} m</dd></div>
     <div><dt>Provider</dt><dd>{{ job.provider }}</dd></div>
     <div><dt>Model version</dt><dd class="mono">{{ job.provider_model_version or '–' }}</dd></div>
     <div><dt>Seed</dt><dd class="mono">{{ job.seed }}</dd></div>
     <div><dt>Mode</dt><dd>requested {{ job.requested_mode }}
       · suggested {{ job.suggested_mode or '–' }}
-      <span class="muted">(classifier {{ job.classifier_status }}{% if job.classifier_version %}, {{ job.classifier_version }}{% endif %})</span>
       · confirmed {{ job.confirmed_mode or '–' }}</dd></div>
+    <div><dt>Profile</dt><dd>requested {{ job.requested_profile or '–' }}
+      · suggested {{ job.suggested_profile or '–' }}
+      · confirmed {{ job.profile or '–' }}</dd></div>
+    <div><dt>Suggestion</dt><dd>
+      {% if job.suggestion_reason %}{{ job.suggestion_reason }} {% endif %}
+      <span class="muted">(classifier {{ job.classifier_status | replace('_', ' ') }}{% if job.classifier_version %}, <span class="mono">{{ job.classifier_version }}</span>{% endif %})</span></dd></div>
     <div><dt>Submitted</dt><dd>{{ when(job.created_at) }}</dd></div>
     <div><dt>Last change</dt><dd>{{ when(job.updated_at) }}</dd></div>
     <div><dt>Cost</dt><dd>

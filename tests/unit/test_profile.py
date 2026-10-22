@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from dataclasses import replace
 import pkgutil
 import subprocess
 import sys
@@ -33,9 +34,12 @@ VALID = {
 
 def test_the_committed_prop_profile_loads() -> None:
     profile = load_profile("prop", PROJECT_ROOT / "profiles")
-    assert profile == Profile(**VALID)  # the fingerprint is not part of equality
+    assert "crate" in profile.keywords
+    # the fingerprint is not part of equality
+    assert replace(profile, keywords=()) == Profile(**VALID)
     assert profile.relaxed == ()  # a solid prop relaxes nothing
-    # What the Blender job file receives: every setting, but no fingerprint.
+    # What the Blender job file receives: every contract setting, but no
+    # fingerprint and no classifier keywords.
     assert profile.to_json() == {**VALID, "relaxed": []}
 
 
@@ -60,6 +64,11 @@ def test_the_committed_prop_profile_loads() -> None:
         ({"texture_size": 1000}, "texture_size must be a power of two"),
         ({"texture_size": 4096}, "texture_size must not exceed max_texture_size"),
         ({"texture_size": 0}, "texture_size must be a positive whole number"),
+        ({"keywords": "tree"}, "keywords must be a list of lower-case words"),
+        ({"keywords": ["Tree"]}, "keywords must be a list of lower-case words"),
+        ({"keywords": ["pine tree"]}, "keywords must be a list of lower-case words"),
+        ({"keywords": [1]}, "keywords must be a list of lower-case words"),
+        ({"keywords": ["tree", "tree"]}, "keywords lists a word twice"),
     ],
 )
 def test_invalid_profiles_are_refused(change: dict, message: str) -> None:

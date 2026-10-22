@@ -16,6 +16,11 @@ max_texture_size: 2048
 texture_size: 1024      # what normalize bakes; at most max_texture_size
 max_file_bytes: 8388608  # 8 MiB; exceeding it is a warning, not a failure
 
+# The offline keyword classifier suggests this profile when a prompt holds
+# these words (plurals match too). The LLM classifier reads the description.
+keywords: [tree, bush, shrub, plant, pine, palm, oak, birch, willow, fern,
+           hedge, grass, flower, sapling, foliage, leaf, leaves, ivy, cactus, bamboo]
+
 relaxed:
   - C1  # manifold: crossed leaf cards share edges
   - C4  # winding: single-sided planes have no consistent "outside"

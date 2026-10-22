@@ -49,8 +49,21 @@ def mark_owners_failed(conn: Connection, dead: Sequence[DeadTask]) -> None:
     a no-op for owners already finished, killed or failed.
     """
     for task in dead:
+        if task.stage == "classify":
+            # A suggestion is optional: the gate simply pre-selects nothing.
+            # The job itself is never failed for it.
+            conn.execute(
+                text(
+                    """
+                    UPDATE jobs SET classifier_status = 'failed'
+                    WHERE id = :id AND classifier_status = 'not_run'
+                    """
+                ),
+                {"id": task.job_id},
+            )
+            continue
         if task.part_job_id is None:
-            # Only the concept stage runs at job level, and only for a QUEUED job.
+            # The concept stage runs at job level, only for a QUEUED job.
             conn.execute(
                 text("UPDATE jobs SET status = 'FAILED' WHERE id = :id AND status = 'QUEUED'"),
                 {"id": task.job_id},

@@ -7,6 +7,10 @@ click or a second tab harmless: the second request finds the decision made.
 
 decided_by is "user": one person uses the system and there are no accounts.
 A future automated decider records its own name instead.
+
+The concept gate confirms the mode and the profile. Each is pre-selected with
+what the submitter asked for, otherwise the classifier's suggestion, otherwise
+nothing: a suggestion is shown, never silently applied.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from sqlalchemy import Connection, Row, text
 from werkzeug.datastructures import ImmutableMultiDict
 from werkzeug.wrappers import Response
 
+from assetpipe.contract.profile import ProfileError, list_profiles, load_profile
 from assetpipe.queue.tasks import NewTask, enqueue
 from assetpipe.web import services
 
@@ -90,20 +95,39 @@ def _reason(form: ImmutableMultiDict, decision: str) -> str | None:
 # --- concept gate -----------------------------------------------------------------
 
 
+# What the concept gate reads of a job, to show it and to record what was shown
+CONCEPT_COLUMNS = """
+    id, prompt, status, concept_paths, declared_size_meters, created_at,
+    requested_mode, suggested_mode, requested_profile, suggested_profile,
+    suggestion_reason, classifier_status, classifier_version
+"""
+
+
+def preselected(requested: str | None, suggested: str | None) -> str | None:
+    """What the submitter asked for wins, then the suggestion, then nothing."""
+    if requested and requested != "unspecified":
+        return requested
+    return suggested
+
+
 @bp.get("/concept")
 def concept_gate() -> str:
-    with services().engine.connect() as conn:
+    svc = services()
+    with svc.engine.connect() as conn:
         jobs = conn.execute(
             text(
-                """
-                SELECT id, prompt, requested_mode, suggested_mode, concept_paths,
-                       profile, declared_size_meters, created_at
-                FROM jobs WHERE status = 'CONCEPT_REVIEW'
+                f"""
+                SELECT {CONCEPT_COLUMNS} FROM jobs WHERE status = 'CONCEPT_REVIEW'
                 ORDER BY created_at
                 """
             )
         ).all()
-    return render_template("gates/concept.html", jobs=jobs)
+    return render_template(
+        "gates/concept.html",
+        jobs=jobs,
+        profiles=list_profiles(svc.settings.profiles_dir),
+        preselected=preselected,
+    )
 
 
 @bp.post("/concept/<uuid:job_id>")
@@ -117,7 +141,7 @@ def decide_concept(job_id: UUID) -> Response:
 
         with services().engine.begin() as conn:
             job = conn.execute(
-                text("SELECT prompt, status, concept_paths FROM jobs WHERE id = :id FOR UPDATE"),
+                text(f"SELECT {CONCEPT_COLUMNS} FROM jobs WHERE id = :id FOR UPDATE"),
                 {"id": job_id},
             ).one_or_none()
             if job is None:
@@ -144,8 +168,28 @@ def decide_concept(job_id: UUID) -> Response:
     return redirect(url_for("gates.concept_gate"), 303)
 
 
-def _concept_subject(job: Row, *, chosen: str | None) -> dict[str, Any]:
-    return {"prompt": job.prompt, "candidates": job.concept_paths or [], "chosen": chosen}
+def _concept_subject(
+    job: Row, *, chosen: str | None, chosen_profile: str | None = None
+) -> dict[str, Any]:
+    """What the reviewer was shown, and chose. The suggestion is recorded as it
+    stood at the decision: a regenerate may replace it later."""
+    suggestion = None
+    if job.classifier_status == "ok":
+        suggestion = {
+            "mode": job.suggested_mode,
+            "profile": job.suggested_profile,
+            "reason": job.suggestion_reason,
+            "version": job.classifier_version,
+        }
+    return {
+        "prompt": job.prompt,
+        "candidates": job.concept_paths or [],
+        "chosen": chosen,
+        "requested_mode": job.requested_mode,
+        "requested_profile": job.requested_profile,
+        "suggestion": suggestion,
+        "chosen_profile": chosen_profile,
+    }
 
 
 def _accept_concept(
@@ -167,19 +211,28 @@ def _accept_concept(
     if mode == "kit":
         raise Refused("kit mode is not available yet")
 
+    profile = form.get("profile", "")
+    if not profile:
+        raise Refused("confirm the profile")
+    try:
+        load_profile(profile, services().settings.profiles_dir)
+    except ProfileError:
+        raise Refused(f"unknown profile {profile!r}") from None
+
     _record(
         conn, job_id=job_id, gate="concept", decision="accept", reason=reason,
-        confirmed_mode=mode, subject=_concept_subject(job, chosen=chosen),
+        confirmed_mode=mode,
+        subject=_concept_subject(job, chosen=chosen, chosen_profile=profile),
     )
     conn.execute(
         text(
             """
             UPDATE jobs SET status = 'IN_PROGRESS', confirmed_mode = :mode,
-                            selected_concept_path = :chosen
+                            profile = :profile, selected_concept_path = :chosen
             WHERE id = :id
             """
         ),
-        {"mode": mode, "chosen": chosen, "id": job_id},
+        {"mode": mode, "profile": profile, "chosen": chosen, "id": job_id},
     )
     part_id = conn.execute(
         text(
@@ -216,6 +269,21 @@ def _regenerate_concepts(
         {"prompt": prompt, "id": job_id},
     )
     enqueue(conn, NewTask("concept", job_id))
+
+    # A suggestion describes the prompt it was made for. A new prompt is
+    # classified again; the old suggestion stays in this decision's subject.
+    if prompt != job.prompt:
+        conn.execute(
+            text(
+                """
+                UPDATE jobs SET classifier_status = 'not_run', classifier_version = NULL,
+                       suggested_mode = NULL, suggested_profile = NULL, suggestion_reason = NULL
+                WHERE id = :id
+                """
+            ),
+            {"id": job_id},
+        )
+        enqueue(conn, NewTask("classify", job_id))
 
 
 # --- asset gate -------------------------------------------------------------------

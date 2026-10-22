@@ -41,6 +41,11 @@ class Settings:
 
     worker_id: str
 
+    # The mode and profile classifier. With a key it asks Claude, without one
+    # it matches profile keywords offline. Optional: the pipeline never needs it.
+    anthropic_api_key: str | None = field(default=None, repr=False)
+    classifier_model: str = "claude-haiku-5-5"
+
 def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
     """Build Settings from mapping. Collects every problem then raises once."""
     errors: list[str] = []
@@ -79,6 +84,8 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         gltfpack_bin=env.get("GLTFPACK_BIN", "gltfpack"),
         gltf_validator_bin=env.get("GLTF_VALIDATOR_BIN", "gltf_validator"),
         worker_id=env.get("WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}",
+        anthropic_api_key=env.get("ANTHROPIC_API_KEY", "").strip() or None,
+        classifier_model=env.get("CLASSIFIER_MODEL", "").strip() or "claude-haiku-5-5",
     )
 
     if settings.lease_seconds <= 0:

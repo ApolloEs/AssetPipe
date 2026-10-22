@@ -25,6 +25,7 @@ from types import FrameType
 
 from sqlalchemy.exc import OperationalError
 
+from assetpipe.classifier import build_classifier
 from assetpipe.config import ConfigError, get_settings
 from assetpipe.db.engine import get_engine
 from assetpipe.db.schema import SchemaOutOfDate, check_schema
@@ -88,7 +89,10 @@ def main() -> int:
         if not health.ok:
             log.warning("provider %r is not ready: %s", name, health.detail)
 
-    stages = build_stages(providers)
+    classifier = build_classifier(settings)
+    log.info("classifier: %s", classifier.version)
+
+    stages = build_stages(providers, classifier)
     log.info("worker %s handles: %s", settings.worker_id, ", ".join(stages))
 
     stop = threading.Event()

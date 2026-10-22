@@ -3,16 +3,17 @@
 
 {% block content %}
 <h1>Concept gate</h1>
-<p class="lead">Pick the image a mesh should be made from, confirm the mode, or send the job back.</p>
+<p class="lead">Pick the image a mesh should be made from, confirm the mode and the profile, or send the job back.</p>
 
 {% for job in jobs %}
+{% set mode_pick = preselected(job.requested_mode, job.suggested_mode) %}
+{% set profile_pick = preselected(job.requested_profile, job.suggested_profile) %}
 <article class="card">
   <header class="card-head">
     <h2>{{ job.prompt }}</h2>
     <p class="meta">
-      <span>{{ job.profile }}</span>
       <span>{{ job.declared_size_meters }} m</span>
-      <span>requested: {{ job.requested_mode }}</span>
+      <span>requested: {{ job.requested_mode }}, {{ job.requested_profile or "no profile" }}</span>
       <span class="mono">{{ job.id }}</span>
     </p>
   </header>
@@ -29,12 +30,40 @@
       {% endfor %}
     </fieldset>
 
+    <p class="suggestion">
+      {% if job.classifier_status == "ok" %}
+      Suggested by <span class="mono">{{ job.classifier_version }}</span>:
+      <strong>{{ job.suggested_mode }}</strong>, <strong>{{ job.suggested_profile }}</strong>.
+      {{ job.suggestion_reason }}
+      {% elif job.classifier_status == "failed" %}
+      No suggestion: the classifier failed.
+      {% else %}
+      Suggestion pending.
+      {% endif %}
+    </p>
+
+    {# Pre-selected with what was requested, otherwise the suggestion; never silently defaulted. #}
     <fieldset class="mode">
       <legend>Mode</legend>
-      {# Pre-selected only when the classifier suggested one; never silently defaulted. #}
       <label><input type="radio" name="mode" value="single"
-             {% if job.suggested_mode == 'single' %}checked{% endif %}> Single</label>
+             {% if mode_pick == 'single' %}checked{% endif %}> Single</label>
       <label class="unavailable"><input type="radio" name="mode" value="kit" disabled> Kit (not available yet)</label>
+    </fieldset>
+
+    <fieldset class="profiles">
+      <legend>Profile</legend>
+      {% for profile in profiles %}
+      <label class="profile-choice">
+        <input type="radio" name="profile" value="{{ profile.name }}"
+               {% if profile.name == profile_pick %}checked{% endif %}>
+        <span>
+          <strong>{{ profile.name }}</strong>
+          {% if profile.name == job.requested_profile %}<span class="tag">requested</span>{% endif %}
+          {% if profile.name == job.suggested_profile %}<span class="tag">suggested</span>{% endif %}
+          <span class="hint">{{ profile.description }}</span>
+        </span>
+      </label>
+      {% endfor %}
     </fieldset>
 
     <label class="field">Reason <span class="hint">required unless accepting</span>

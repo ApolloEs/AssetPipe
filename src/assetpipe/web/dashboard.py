@@ -193,19 +193,22 @@ def _clause_results(conn: Connection) -> list[dict[str, Any]]:
 
 
 def _classifier(conn: Connection) -> dict[str, Any]:
-    """Agreement with the human at the concept gate, per classifier version.
+    """Agreement with the human at the concept gate, per classifier version,
+    for the mode and the profile separately.
 
-    Only jobs where both the suggestion and the confirmation exist count: a
-    null suggestion means not run, failed, or awaiting the gate, and none of
-    those is a disagreement.
+    Only jobs with a suggestion that the gate has since decided count: no
+    suggestion means not run, failed, or awaiting the gate, and none of those
+    is a disagreement. An ok run always suggests both, so both rates share
+    the denominator.
     """
     by_version = conn.execute(
         text(
             """
             SELECT classifier_version AS version, count(*) AS n,
-                   count(*) FILTER (WHERE suggested_mode = confirmed_mode) AS agreed
+                   count(*) FILTER (WHERE suggested_mode = confirmed_mode) AS mode_agreed,
+                   count(*) FILTER (WHERE suggested_profile = profile) AS profile_agreed
             FROM jobs
-            WHERE suggested_mode IS NOT NULL AND confirmed_mode IS NOT NULL
+            WHERE classifier_status = 'ok' AND confirmed_mode IS NOT NULL
             GROUP BY classifier_version
             ORDER BY classifier_version
             """
@@ -224,7 +227,10 @@ def _classifier(conn: Connection) -> dict[str, Any]:
         )
     ).one()
     return {
-        "versions": [(row.version, Rate(row.agreed, row.n)) for row in by_version],
+        "versions": [
+            (row.version, Rate(row.mode_agreed, row.n), Rate(row.profile_agreed, row.n))
+            for row in by_version
+        ],
         "not_run": statuses.get("not_run", 0),
         "failed": statuses.get("failed", 0),
         "ok": statuses.get("ok", 0),
@@ -237,7 +243,7 @@ def _recent_jobs(conn: Connection) -> list[Any]:
     return conn.execute(
         text(
             """
-            SELECT j.id, j.prompt, j.status, j.profile, j.created_at,
+            SELECT j.id, j.prompt, j.status, j.profile, j.requested_profile, j.created_at,
                    p.status AS part_status, t.stage AS task_stage, t.status AS task_status
             FROM jobs j
             LEFT JOIN part_jobs p ON p.job_id = j.id AND p.ordinal = 0

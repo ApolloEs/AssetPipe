@@ -30,7 +30,7 @@ ORIGINS = ("base_center", "bounds_center")
 RELAXABLE = ("C1", "C4", "C5", "C6")
 
 # Settings a profile file may leave out, and their defaults.
-OPTIONAL = {"relaxed": (), "texture_size": 1024}
+OPTIONAL = {"relaxed": (), "texture_size": 1024, "keywords": ()}
 
 class ProfileError(ValueError):
     """A profile file is missing, malformed or describes an impossible rule"""
@@ -49,6 +49,9 @@ class Profile:
     # The side of the square textures normalize bakes. Within max_texture_size,
     # which is the contract's limit (D2); this is what normalize aims for.
     texture_size: int = 1024
+    # Words in a prompt that point to this profile, for the offline keyword
+    # classifier. Not a contract rule: normalize and validate never read it.
+    keywords: tuple[str, ...] = ()
     # A hash of the file's contents, stored with every validation result: if
     # the file is edited later, old results still say which rules they used.
     # Not a setting; never written in the file.
@@ -58,7 +61,7 @@ class Profile:
         """Plain values for the blender job file"""
         values = asdict(self)
         values["relaxed"] = list(self.relaxed)
-        del values["fingerprint"]
+        del values["fingerprint"], values["keywords"]
         return values
 
 def load_profile(name: str, profiles_dir: Path) -> Profile:
@@ -75,7 +78,12 @@ def load_profile(name: str, profiles_dir: Path) -> Profile:
     data = yaml.safe_load(raw.decode("utf-8"))
     profile = parse_profile(data, expected_name=name)
     fingerprint = "sha256:" + hashlib.sha256(raw).hexdigest()[:16]
-    return Profile(**{**asdict(profile), "relaxed": profile.relaxed, "fingerprint": fingerprint})
+    return Profile(**{
+        **asdict(profile),
+        "relaxed": profile.relaxed,
+        "keywords": profile.keywords,
+        "fingerprint": fingerprint,
+    })
 
 def list_profiles(profiles_dir: Path) -> list[Profile]:
     """Every valid profile, by name, for the interface. A broken file raises:
@@ -139,9 +147,19 @@ def parse_profile(data: Any, *, expected_name: str) -> Profile:
         if len(set(relaxed)) != len(relaxed):
             errors.append("relaxed lists a clause twice")
 
+    keywords = data.get("keywords", [])
+    # Lower-case single words: the classifier compares them with the prompt's words
+    if not isinstance(keywords, list) or not all(
+        isinstance(k, str) and k.isalpha() and k.islower() for k in keywords
+    ):
+        errors.append("keywords must be a list of lower-case words")
+    elif len(set(keywords)) != len(keywords):
+        errors.append("keywords lists a word twice")
+
     if errors:
         raise ProfileError(f"profile {expected_name!r}: " + "; ".join(errors))
     values = {key: data[key] for key in known if key in data}
     values["relaxed"] = tuple(relaxed)
+    values["keywords"] = tuple(keywords)
     values.setdefault("texture_size", OPTIONAL["texture_size"])
     return Profile(**values)

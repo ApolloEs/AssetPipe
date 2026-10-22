@@ -94,26 +94,87 @@ def decide(client, url: str, **form) -> str:
 # --- concept gate ---------------------------------------------------------------------
 
 
-def test_concept_page_shows_candidates_and_never_preselects_a_mode(
-    client, concept_job: UUID, candidates: list[dict]
+def set_job(engine: Engine, job_id: UUID, **values) -> None:
+    assignments = ", ".join(f"{k} = :{k}" for k in values)
+    with engine.begin() as conn:
+        conn.execute(text(f"UPDATE jobs SET {assignments} WHERE id = :id"), {**values, "id": job_id})
+
+
+def suggest(engine: Engine, job_id: UUID, mode: str, profile: str) -> None:
+    set_job(
+        engine, job_id, classifier_status="ok", classifier_version="keywords-1",
+        suggested_mode=mode, suggested_profile=profile, suggestion_reason="tree → foliage",
+    )
+
+
+def checked(page: str, name: str) -> list[str]:
+    return re.findall(rf'name="{name}" value="(\w+)"\s*checked', page)
+
+
+def test_concept_page_shows_candidates_and_never_preselects_unasked(
+    client, engine: Engine, concept_job: UUID, candidates: list[dict]
 ) -> None:
+    set_job(engine, concept_job, requested_mode="unspecified", requested_profile=None)
     page = client.get("/gates/concept").get_data(as_text=True)
     assert PROMPT in page
     for candidate in candidates:
         assert f"/files/{candidate['path']}" in page
-    assert "checked" not in page  # no classifier suggestion, so nothing pre-selected
+    assert "checked" not in page  # nothing requested, nothing suggested: nothing pre-selected
+    assert "Suggestion pending" in page
     assert 'value="kit" disabled' in page
+    assert 'name="profile" value="foliage"' in page and 'name="profile" value="prop"' in page
+
+
+def test_the_suggestion_preselects_what_was_not_requested(
+    client, engine: Engine, concept_job: UUID
+) -> None:
+    set_job(engine, concept_job, requested_mode="unspecified", requested_profile=None)
+    suggest(engine, concept_job, "single", "foliage")
+    page = client.get("/gates/concept").get_data(as_text=True)
+    assert checked(page, "mode") == ["single"]
+    assert checked(page, "profile") == ["foliage"]
+    assert "keywords-1" in page and "tree → foliage" in page
+
+
+def test_what_was_requested_wins_over_the_suggestion(
+    client, engine: Engine, concept_job: UUID
+) -> None:
+    set_job(engine, concept_job, requested_profile="prop")
+    suggest(engine, concept_job, "single", "foliage")
+    page = client.get("/gates/concept").get_data(as_text=True)
+    assert checked(page, "profile") == ["prop"]
+
+
+def test_a_failed_classifier_is_shown_and_the_gate_still_works(
+    client, engine: Engine, concept_job: UUID
+) -> None:
+    set_job(engine, concept_job, classifier_status="failed", requested_profile=None)
+    page = client.get("/gates/concept").get_data(as_text=True)
+    assert "the classifier failed" in page
+    assert checked(page, "profile") == []
+    decide(client, f"/gates/concept/{concept_job}", decision="accept", chosen="0",
+           mode="single", profile="prop")
+    assert one(engine, "SELECT status FROM jobs WHERE id = :id", id=concept_job).status == "IN_PROGRESS"
 
 
 def test_accept_creates_the_part_and_queues_its_mesh(
     client, engine: Engine, concept_job: UUID, candidates: list[dict]
 ) -> None:
-    page = decide(client, f"/gates/concept/{concept_job}", decision="accept", chosen="1", mode="single")
+    set_job(engine, concept_job, profile=None, requested_profile="prop")
+    suggest(engine, concept_job, "single", "foliage")
+    page = decide(
+        client, f"/gates/concept/{concept_job}",
+        decision="accept", chosen="1", mode="single", profile="foliage",  # a submitted profile changed
+    )
     assert "accept: recorded" in page
 
     chosen = candidates[1]["path"]
-    job = one(engine, "SELECT status, confirmed_mode, selected_concept_path FROM jobs WHERE id = :id", id=concept_job)
-    assert tuple(job) == ("IN_PROGRESS", "single", chosen)
+    job = one(
+        engine,
+        "SELECT status, confirmed_mode, profile, selected_concept_path FROM jobs WHERE id = :id",
+        id=concept_job,
+    )
+    assert tuple(job) == ("IN_PROGRESS", "single", "foliage", chosen)
 
     part = one(engine, "SELECT id, name, source_image_path, status FROM part_jobs WHERE job_id = :id", id=concept_job)
     assert (part.name, part.source_image_path, part.status) == ("whole", chosen, "GENERATING")
@@ -122,15 +183,23 @@ def test_accept_creates_the_part_and_queues_its_mesh(
 
     decision = one(engine, "SELECT decision, decided_by, confirmed_mode, subject FROM gate_decisions")
     assert (decision.decision, decision.decided_by, decision.confirmed_mode) == ("accept", "user", "single")
-    assert decision.subject == {"prompt": PROMPT, "candidates": candidates, "chosen": chosen}
+    assert decision.subject == {
+        "prompt": PROMPT, "candidates": candidates, "chosen": chosen,
+        "requested_mode": "single", "requested_profile": "prop",
+        "suggestion": {
+            "mode": "single", "profile": "foliage", "reason": "tree → foliage",
+            "version": "keywords-1",
+        },
+        "chosen_profile": "foliage",
+    }
 
 
 def test_a_second_submit_is_refused_and_changes_nothing(
     client, engine: Engine, concept_job: UUID
 ) -> None:
     url = f"/gates/concept/{concept_job}"
-    decide(client, url, decision="accept", chosen="0", mode="single")
-    page = decide(client, url, decision="accept", chosen="2", mode="single")
+    decide(client, url, decision="accept", chosen="0", mode="single", profile="prop")
+    page = decide(client, url, decision="accept", chosen="2", mode="single", profile="prop")
 
     assert "already decided" in page
     assert len(rows(engine, "SELECT 1 FROM gate_decisions")) == 1
@@ -146,6 +215,9 @@ def test_a_second_submit_is_refused_and_changes_nothing(
         ({"mode": "single"}, "choose one of the candidate images"),
         ({"chosen": "0"}, "confirm the mode"),
         ({"chosen": "0", "mode": "kit"}, "kit mode is not available yet"),
+        ({"chosen": "0", "mode": "single"}, "confirm the profile"),
+        ({"chosen": "0", "mode": "single", "profile": "hero"}, "unknown profile &#39;hero&#39;"),
+        ({"chosen": "0", "mode": "single", "profile": "../x"}, "unknown profile"),
     ],
 )
 def test_an_incomplete_accept_is_refused_and_writes_nothing(
@@ -174,15 +246,32 @@ def test_regenerate_keeps_what_was_turned_down_and_requeues(
 
     job = one(engine, "SELECT status, prompt, concept_paths FROM jobs WHERE id = :id", id=concept_job)
     assert (job.status, job.prompt, job.concept_paths) == ("QUEUED", "an old wooden crate, iron bands", None)
-    assert one(engine, "SELECT stage FROM tasks WHERE job_id = :id", id=concept_job).stage == "concept"
+    stages = rows(engine, "SELECT stage FROM tasks WHERE job_id = :id ORDER BY stage", id=concept_job)
+    assert [r.stage for r in stages] == ["classify", "concept"]  # a new prompt is classified again
 
     subject = one(engine, "SELECT subject FROM gate_decisions").subject
-    assert subject == {"prompt": PROMPT, "candidates": candidates, "chosen": None}  # the old ones
+    # the old ones
+    assert (subject["prompt"], subject["candidates"], subject["chosen"]) == (PROMPT, candidates, None)
+
+
+def test_a_new_prompt_replaces_the_old_suggestion(
+    client, engine: Engine, concept_job: UUID
+) -> None:
+    suggest(engine, concept_job, "single", "foliage")
+    decide(client, f"/gates/concept/{concept_job}", decision="regenerate", reason="wrong",
+           prompt="a crate")
+    job = one(engine, "SELECT classifier_status, suggested_profile FROM jobs WHERE id = :id",
+              id=concept_job)
+    assert tuple(job) == ("not_run", None)
+    # The suggestion that was shown stays on record with the decision
+    assert one(engine, "SELECT subject FROM gate_decisions").subject["suggestion"]["profile"] == "foliage"
 
 
 def test_regenerate_without_a_new_prompt_keeps_the_old_one(client, engine: Engine, concept_job: UUID) -> None:
     decide(client, f"/gates/concept/{concept_job}", decision="regenerate", reason="try again", prompt="  ")
     assert one(engine, "SELECT prompt FROM jobs WHERE id = :id", id=concept_job).prompt == PROMPT
+    # Same prompt, so the suggestion still holds: only concepts are regenerated
+    assert [r.stage for r in rows(engine, "SELECT stage FROM tasks")] == ["concept"]
 
 
 def test_regenerated_concepts_really_arrive_with_new_seeds(
