@@ -62,6 +62,12 @@ class LocalFixtureProvider:
         self._assets = self._load_catalogue(fixtures_dir)
         self.model_version = self._fingerprint(fixtures_dir)
 
+    @property
+    def asset_names(self) -> list[str]:
+        """What this provider can serve. The new-job form shows it as a hint:
+        a prompt naming one of these words gets that asset first."""
+        return [asset.name for asset in self._assets]
+
     # Provider Interface --------------------------------------------------------------------------------
     
     def generate_concepts(

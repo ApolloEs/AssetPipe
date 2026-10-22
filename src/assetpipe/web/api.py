@@ -18,11 +18,11 @@ import secrets
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from flask import Blueprint, Response, jsonify, request, url_for
-from sqlalchemy import Connection, Row, text
+from sqlalchemy import Connection, Engine, Row, text
 
 from assetpipe.contract.profile import ProfileError, load_profile
 from assetpipe.providers.base import Provider
@@ -156,21 +156,21 @@ def _same_request(existing: Row, job: dict[str, Any], seed_sent: bool) -> bool:
     fields = COMPARED + (("seed",) if seed_sent else ())
     return all(getattr(existing, f) == job[f] for f in fields)
 
-@bp.post("")
-def submit() -> tuple[Response, int] | tuple[Response, int, dict[str, str]]:
-    svc = services()
-    body = request.get_json(silent=True)
-    if body is None:
-        return jsonify(errors=["body must be JSON (Content-Type: application/json)"]), 400
+Submitted = Literal["created", "retry", "conflict"]
 
-    job, errors = validate(body, svc.providers, svc.settings.profiles_dir)
-    if errors:
-        return jsonify(errors=errors), 422
 
+def submit_job(engine: Engine, job: dict[str, Any]) -> tuple[Row, Submitted]:
+    """Store a validated job and queue its first tasks, idempotent on its key.
+
+    The one way a job is created, for the JSON API and the browser form alike.
+    created: a new job. retry: the key's job, the same request again.
+    conflict: the key was already used for a different request; nothing written.
+    """
+    job = dict(job)
     seed_sent = "seed" in job
     job.setdefault("seed", secrets.randbelow(2**31))
 
-    with svc.engine.begin() as conn:
+    with engine.begin() as conn:
         # ON CONFLICT: a concurrent duplicate waits for the first insert to commit
         # then inserts nothing, the SELECT below then finds that job
         new_id = conn.execute(
@@ -194,9 +194,26 @@ def submit() -> tuple[Response, int] | tuple[Response, int, dict[str, str]]:
         row = _find_by_key(conn, job["idempotency_key"])
 
     if new_id is not None:
-        return jsonify(job_json(row)), 201, {"Location": url_for("api.get_job", job_id=new_id)}
-    if _same_request(row, job, seed_sent):
-        return jsonify(job_json(row)), 200 # a retry: same job
+        return row, "created"
+    return row, "retry" if _same_request(row, job, seed_sent) else "conflict"
+
+
+@bp.post("")
+def submit() -> tuple[Response, int] | tuple[Response, int, dict[str, str]]:
+    svc = services()
+    body = request.get_json(silent=True)
+    if body is None:
+        return jsonify(errors=["body must be JSON (Content-Type: application/json)"]), 400
+
+    job, errors = validate(body, svc.providers, svc.settings.profiles_dir)
+    if errors:
+        return jsonify(errors=errors), 422
+
+    row, outcome = submit_job(svc.engine, job)
+    if outcome == "created":
+        return jsonify(job_json(row)), 201, {"Location": url_for("api.get_job", job_id=row.id)}
+    if outcome == "retry":
+        return jsonify(job_json(row)), 200  # a retry: same job
     return jsonify(errors=["idempotency_key was already used for a different request"]), 409
 
 @bp.get("/<uuid:job_id>")

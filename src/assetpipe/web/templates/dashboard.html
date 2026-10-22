@@ -176,7 +176,7 @@
     </tbody>
   </table></div>
   {% else %}
-  <p class="empty">No jobs yet. Submit one with <span class="mono">POST /assets</span>.</p>
+  <p class="empty">No jobs yet. <a href="{{ url_for('jobs.new_job') }}">Submit one</a>, or use <span class="mono">POST /assets</span>.</p>
   {% endif %}
 </section>
 

@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}New job{% endblock %}
+
+{% block content %}
+<h1>New job</h1>
+<p class="lead">Describe one asset. The classifier suggests a mode and a profile, and you confirm both at the concept gate.</p>
+
+{% if errors %}
+<div class="flash flash-error" role="alert">
+  <p>The job was not submitted:</p>
+  <ul>{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<article class="card">
+  <form method="post" action="{{ url_for('jobs.submit_new_job') }}">
+    <input type="hidden" name="idempotency_key" value="{{ values.idempotency_key }}">
+
+    <label class="field">Prompt
+      <textarea name="prompt" rows="3" maxlength="2000" required
+                placeholder="a rusty cannon on wheels">{{ values.prompt or '' }}</textarea>
+      {% if fixture_names %}
+      <span class="hint">The fixture provider serves pre-made assets: a prompt naming one of
+        {% for name in fixture_names %}<span class="mono">{{ name }}</span>{{ ", " if not loop.last }}{% endfor %}
+        gets that one first.</span>
+      {% endif %}
+    </label>
+
+    {# Never defaulted: the system may suggest a mode, never apply one silently. #}
+    <fieldset class="mode">
+      <legend>Mode</legend>
+      <label><input type="radio" name="mode" value="single" required
+             {% if values.mode == 'single' %}checked{% endif %}> Single</label>
+      <label><input type="radio" name="mode" value="unspecified"
+             {% if values.mode == 'unspecified' %}checked{% endif %}> Let the gate decide</label>
+      <label class="unavailable"><input type="radio" name="mode" value="kit" disabled> Kit (not available yet)</label>
+    </fieldset>
+
+    <fieldset class="profiles">
+      <legend>Profile</legend>
+      <label class="profile-choice">
+        <input type="radio" name="profile" value="" {% if not values.profile %}checked{% endif %}>
+        <span><strong>Let the classifier suggest</strong></span>
+      </label>
+      {% for profile in profiles %}
+      <label class="profile-choice">
+        <input type="radio" name="profile" value="{{ profile.name }}"
+               {% if values.profile == profile.name %}checked{% endif %}>
+        <span><strong>{{ profile.name }}</strong> <span class="hint">{{ profile.description }}</span></span>
+      </label>
+      {% endfor %}
+    </fieldset>
+
+    <label class="field">Declared size, metres
+      <span class="hint">The real-world size of the asset's largest side. A generator cannot know scale.</span>
+      <input type="number" name="declared_size_meters" min="0.01" step="0.01" required
+             value="{{ values.declared_size_meters or '' }}">
+    </label>
+
+    {% if providers | length > 1 %}
+    <label class="field">Provider
+      <select name="provider">
+        {% for name in providers %}
+        <option value="{{ name }}" {% if values.provider == name %}selected{% endif %}>{{ name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+
+    <details class="advanced" {% if values.seed %}open{% endif %}>
+      <summary>Advanced</summary>
+      <label class="field">Seed <span class="hint">optional; chosen at random when empty</span>
+        <input type="number" name="seed" min="0" step="1" value="{{ values.seed or '' }}">
+      </label>
+    </details>
+
+    <div class="actions">
+      <button class="primary">Submit job</button>
+    </div>
+  </form>
+</article>
+{% endblock %}

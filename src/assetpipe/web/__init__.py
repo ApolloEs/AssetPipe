@@ -1,4 +1,4 @@
-"""The web app: job submission API, human gates, catalog, dashboard, and files from storage.
+"""The web app: job submission (API and form), human gates, catalog, dashboard, and files from storage.
 
     flask --app assetpipe.web:create_app run
 
@@ -59,13 +59,14 @@ def create_app(
     app.extensions["assetpipe"] = Services(settings, engine, providers)
 
     # Imported here: the blueprints import services() from this module.
-    from assetpipe.web import api, catalog, dashboard, gates
+    from assetpipe.web import api, catalog, dashboard, gates, jobs
     from assetpipe.web.format import FILTERS
 
     app.register_blueprint(api.bp)
     app.register_blueprint(gates.bp)
     app.register_blueprint(catalog.bp)
     app.register_blueprint(dashboard.bp)
+    app.register_blueprint(jobs.bp)
     app.jinja_env.filters.update(FILTERS)
 
     @app.context_processor

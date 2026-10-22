@@ -31,6 +31,8 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 syste
 .top nav { display: flex; gap: 16px; }
 .top nav a { color: var(--muted); text-decoration: none; }
 .top nav a[aria-current="page"] { color: var(--accent); font-weight: 600; }
+.top nav a.new-job { color: var(--surface); background: var(--accent); padding: 0 10px; border-radius: 6px; font-weight: 600; }
+.top nav a.new-job[aria-current="page"] { color: var(--surface); }
 
 main { max-width: 1000px; margin: 0 auto; padding: 24px 20px 64px; display: grid; gap: 20px; }
 h1 { margin: 0; font-size: 28px; }
@@ -60,10 +62,15 @@ fieldset.profiles { display: grid; gap: 8px; }
 .profile-choice > span { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; }
 .tag { font-size: 12px; padding: 0 6px; border-radius: 4px; background: var(--ok-bg); color: var(--accent); }
 .suggestion { margin: 0; color: var(--muted); }
+input[type="number"] { max-width: 14em; }
+.advanced summary { cursor: pointer; color: var(--muted); }
+.advanced[open] summary { margin-bottom: 8px; }
+.flash ul { margin: 4px 0 0; padding-left: 20px; }
+.flash p { margin: 0; }
 
 .field { display: grid; gap: 4px; font-weight: 600; }
 .hint { font-weight: 400; color: var(--muted); font-size: 14px; }
-textarea, input[type="text"] { font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); width: 100%; }
+textarea, input[type="text"], input[type="number"], select { font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); width: 100%; }
 
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 button { font: inherit; padding: 8px 16px; border-radius: 6px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }

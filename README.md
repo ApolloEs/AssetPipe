@@ -19,7 +19,8 @@ copy .env.example .env            # then set POSTGRES_PW (and change ports if ta
 docker compose up -d              # builds the image the first time, then starts everything
 ```
 
-Open http://127.0.0.1:8000 (or your `FLASK_RUN_PORT`). Submit a job:
+Open http://127.0.0.1:8000 (or your `FLASK_RUN_PORT`) and choose **New job**.
+Or submit one through the API:
 
 ```powershell
 $body = @{ prompt = "a rusty cannon"; mode = "single";
@@ -51,6 +52,8 @@ with the gate.
 - **Job page** (`/jobs/<id>`): one job's whole provenance: prompt, seed,
   provider and model version, every gate decision and its reason, each contract
   run clause by clause, the tasks and their errors, cost, and the shipped model.
+- **New job** (`/jobs/new`): the submission form. The same rules as `POST /assets`;
+  a double click or a resubmit returns the job already made.
 - **Concept gate** and **asset gate**: the two human decisions.
 
 | Command | What it does |
