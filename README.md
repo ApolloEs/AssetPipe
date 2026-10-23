@@ -71,3 +71,30 @@ Generated files live in the `storage` volume, served by the web app under `/file
 
 The containers do not use the tool paths or `DATABASE_URL` from `.env`; those
 are for running on this machine without Docker (see `.env.example`).
+
+## Real generation on a rented GPU
+
+The `trellis2` provider makes concept images with FLUX.2 [klein] 4B and meshes with
+TRELLIS.2, on a GPU rented from vast.ai (a 24 GB card; see decision 0004). The
+GPU's server listens only on the rented machine itself; the worker reaches it
+through an SSH tunnel, so nothing is exposed.
+
+1. Set `HF_TOKEN` in `.env` (see `.env.example`), and set up the vast.ai CLI once
+   (`uv tool install vastai --with pip-system-certs`, `vastai set api-key …`).
+2. `uv run python gpu/rent.py offers`: the cheapest suitable machines (free).
+3. `uv run python gpu/rent.py up --offer ID`: billing starts. Installs and starts
+   the server in about 20–25 minutes; `uv run python gpu/rent.py wait` follows it.
+4. `docker compose --profile gpu up -d`, with `GPU_URL=http://gpu-tunnel:8100` in
+   `.env`: the New job form now offers `trellis2`.
+5. **`uv run python gpu/rent.py down` when done**: destroys the machine and confirms
+   nothing is billing. An instance left running costs money by the hour.
+
+`TRELLIS_PIPELINE_TYPE` picks TRELLIS.2's resolution: `512` by default, and
+`1024_cascade` when thin parts go missing, fine detail looks lumpy, or an asset
+will be seen up close (`.env.example` lists the signs and the cost).
+
+## Credits
+
+TRELLIS.2 (MIT), FLUX.2 [klein] 4B (Apache 2.0), BiRefNet (MIT), Built with
+DINOv3 (DINOv3 License), Blender (GPL), gltfpack (MIT), Khronos glTF-Validator
+(Apache 2.0), Kenney asset packs (CC0).

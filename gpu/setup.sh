@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Install TRELLIS.2 and FLUX.2 [klein] on a fresh GPU host, then download the weights.
+#
+#   bash /root/gpu/setup.sh            (gpu/rent.py runs it in tmux; log: /root/setup.log)
+#
+# For the image pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel (Python 3.11, nvcc).
+# Every version is pinned; the lessons of the spike (decision 0002) are built in:
+# transformers below 5, Eigen retried with a mirror fallback, o-voxel without
+# deps, the MIT background remover. A Docker image will be built from this
+# script, so a rental then skips it.
+set -euo pipefail
+
+TRELLIS_REPO=https://github.com/microsoft/TRELLIS.2.git
+TRELLIS_COMMIT=75fbf01  # the spike's checkout
+CUMESH_COMMIT=12289e1062f0603f2f0d0771b02e1395d247f26f  # what the spike built
+TRANSFORMERS=transformers==4.57.6  # 5.x moved DINOv3's layers and loads BiRefNet in half precision
+FLASH_ATTN=flash-attn==2.7.3  # a prebuilt wheel exists for torch 2.6 / cu12
+# The first release with Flux2KleinPipeline; pinned exactly once the first run records it
+DIFFUSERS=${DIFFUSERS:-diffusers}
+EIGEN_MIRROR=https://github.com/eigen-mirror/eigen.git
+
+WORK=/root
+EXT=/tmp/extensions
+export CUDA_HOME=/usr/local/cuda
+# Compile only for this card: much faster, and the image built later sets its own list
+export TORCH_CUDA_ARCH_LIST=$(python -c "import torch; m, n = torch.cuda.get_device_capability(); print(f'{m}.{n}')")
+export MAX_JOBS=$(( $(nproc) < 24 ? $(nproc) : 24 ))
+export PIP_ROOT_USER_ACTION=ignore
+
+step() {
+  local name=$1; shift
+  local t0=$(date +%s)
+  echo "=== $name: start $(date +%T)"
+  "$@"
+  echo "=== $name: done in $(( $(date +%s) - t0 ))s"
+}
+
+retry() {  # retry <tries> <command...>: for downloads from busy hosts
+  local tries=$1; shift
+  for i in $(seq 1 "$tries"); do
+    "$@" && return 0
+    echo "--- attempt $i of $tries failed: $*"
+    sleep $(( i * 20 ))
+  done
+  return 1
+}
+
+clone_with_submodules() {  # url dir [commit]
+  local url=$1 dir=$2 commit=${3:-}
+  [ -d "$dir/.git" ] || retry 3 git clone -q "$url" "$dir"
+  [ -n "$commit" ] && git -C "$dir" checkout -q "$commit"
+  # Eigen comes from gitlab.com, which refused under load during the spike:
+  # retry, then fall back to a GitHub mirror of the same history
+  if ! retry 3 git -C "$dir" submodule update --init --recursive -q; then
+    echo "--- gitlab.com failing: using the Eigen mirror $EIGEN_MIRROR"
+    git config --global url."$EIGEN_MIRROR".insteadOf https://gitlab.com/libeigen/eigen.git
+    git config --global --add url."$EIGEN_MIRROR".insteadOf https://gitlab.com/libeigen/eigen
+    retry 3 git -C "$dir" submodule update --init --recursive -q
+  fi
+}
+
+system_packages() {
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq libjpeg-dev zlib1g-dev git >/dev/null
+}
+
+trellis_code() {
+  clone_with_submodules "$TRELLIS_REPO" "$WORK/TRELLIS.2" "$TRELLIS_COMMIT"
+}
+
+python_packages() {
+  # TRELLIS.2's --basic list, without gradio and tensorboard (the demo app and
+  # training), and with transformers pinned
+  pip install -q imageio imageio-ffmpeg tqdm easydict opencv-python-headless ninja trimesh \
+    "$TRANSFORMERS" pandas lpips zstandard plyfile kornia timm huggingface_hub
+  pip install -q git+https://github.com/EasternJournalist/utils3d.git@9a4eb15e4021b67b12c460c7057d642626897ec8
+  pip install -q pillow-simd
+}
+
+cuda_extensions() {
+  pip install -q "$FLASH_ATTN"
+  mkdir -p "$EXT"
+  [ -d "$EXT/nvdiffrast" ] || retry 3 git clone -q -b v0.4.0 https://github.com/NVlabs/nvdiffrast.git "$EXT/nvdiffrast"
+  pip install -q "$EXT/nvdiffrast" --no-build-isolation
+  [ -d "$EXT/nvdiffrec" ] || retry 3 git clone -q -b renderutils https://github.com/JeffreyXiang/nvdiffrec.git "$EXT/nvdiffrec"
+  pip install -q "$EXT/nvdiffrec" --no-build-isolation
+  clone_with_submodules https://github.com/JeffreyXiang/CuMesh.git "$EXT/CuMesh" "$CUMESH_COMMIT"
+  pip install -q "$EXT/CuMesh" --no-build-isolation
+  clone_with_submodules https://github.com/JeffreyXiang/FlexGEMM.git "$EXT/FlexGEMM"
+  pip install -q "$EXT/FlexGEMM" --no-build-isolation
+  # o-voxel lists CuMesh as a git dependency; installing it would clone and
+  # build CuMesh a second time (and hit gitlab.com again)
+  rm -rf "$EXT/o-voxel" && cp -r "$WORK/TRELLIS.2/o-voxel" "$EXT/o-voxel"
+  pip install -q "$EXT/o-voxel" --no-build-isolation --no-deps
+}
+
+flux() {
+  pip install -q "$DIFFUSERS"
+  # diffusers must not drag transformers to 5.x: pin it back, then prove both import
+  pip install -q "$TRANSFORMERS"
+}
+
+check_imports() {
+  cd "$WORK/TRELLIS.2"
+  python - <<'EOF'
+import diffusers, flash_attn, nvdiffrast, cumesh, o_voxel, flex_gemm, torch, transformers
+from diffusers import Flux2KleinPipeline
+from trellis2.pipelines import Trellis2ImageTo3DPipeline
+assert transformers.__version__.startswith("4."), transformers.__version__
+print("IMPORTS OK", "torch", torch.__version__, "transformers", transformers.__version__,
+      "diffusers", diffusers.__version__, "flash-attn", flash_attn.__version__)
+EOF
+  # What actually got built, for pinning the Docker image exactly
+  for repo in "$WORK/TRELLIS.2" "$EXT/CuMesh" "$EXT/FlexGEMM" "$EXT/nvdiffrec" "$EXT/nvdiffrast"; do
+    echo "commit $(basename "$repo") $(git -C "$repo" rev-parse --short=12 HEAD)"
+  done
+}
+
+weights() {
+  python - <<'EOF'
+from huggingface_hub import snapshot_download
+# TRELLIS.2 also needs one decoder from TRELLIS-image-large; its loader fetches
+# just that file, where a snapshot here would download the whole older model
+for repo in ("microsoft/TRELLIS.2-4B", "black-forest-labs/FLUX.2-klein-4B",
+             "facebook/dinov3-vitl16-pretrain-lvd1689m", "ZhengPeng7/BiRefNet"):
+    path = snapshot_download(repo)
+    print("weights", repo, path.rsplit("/", 1)[-1][:12])
+EOF
+}
+
+t0=$(date +%s)
+step "system packages" system_packages
+step "TRELLIS.2 code" trellis_code
+step "python packages" python_packages
+step "CUDA extensions" cuda_extensions
+step "FLUX.2 (diffusers)" flux
+step "import check" check_imports
+step "weights" weights
+echo "=== SETUP_DONE in $(( $(date +%s) - t0 ))s"

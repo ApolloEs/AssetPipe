@@ -7,6 +7,12 @@ everything after the asset gate works on the file, not the generator.
 
 It enqueues nothing: the asset gate creates the normalize task when a human
 accepts. Each asset-gate regenerate shifts the seed (mesh_seed).
+
+The provider is asked for a mesh near the profile's budget (TARGET_SHARE of
+it). A generator that can decimate its own output cleanly (TRELLIS.2's
+exporter can) then leaves normalize a gentle trim instead of a tenfold cut,
+which is what tore real meshes (decision 0002). A provider that cannot
+ignores the hint; normalize enforces the budget either way.
 """
 
 from __future__ import annotations
@@ -17,10 +23,16 @@ from pathlib import Path
 import trimesh
 from sqlalchemy import Connection, text
 
+from assetpipe.contract.profile import load_profile
 from assetpipe.providers.base import MeshParams, Provider, ProviderError
 from assetpipe.queue.tasks import Outcome
 from assetpipe.stages import provider_for
 from assetpipe.worker.stage import Stage, StageContext
+
+
+# Headroom over the profile's triangle budget: normalize still trims, so the
+# bake has detail to read, but never cuts tenfold.
+TARGET_SHARE = 1.5
 
 
 def count_triangles(path: Path) -> int:
@@ -54,7 +66,7 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
             part = conn.execute(
                 text(
                     """
-                    SELECT p.source_image_path, j.provider, j.seed,
+                    SELECT p.source_image_path, j.provider, j.seed, j.profile,
                            (SELECT count(*) FROM gate_decisions d
                             WHERE d.part_job_id = p.id AND d.gate = 'asset'
                               AND d.decision = 'regenerate') AS regenerations
@@ -66,9 +78,13 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
             ).one()
 
         provider = provider_for(providers, part.provider)
+        budget = load_profile(part.profile, ctx.settings.profiles_dir).max_triangles
         raw = provider.generate_mesh(
             ctx.absolute(part.source_image_path),
-            MeshParams(seed=mesh_seed(part.seed, part.regenerations)),
+            MeshParams(
+                seed=mesh_seed(part.seed, part.regenerations),
+                target_triangles=round(budget * TARGET_SHARE),
+            ),
             ctx.workdir,
         )
         ctx.check()

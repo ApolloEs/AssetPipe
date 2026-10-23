@@ -16,6 +16,10 @@ from pathlib import Path
 # src/assetpipe/config.py project root is 2 levels above package
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
+# TRELLIS.2's pipeline settings; 1536 needs more than a 24 GB card
+TRELLIS_PIPELINE_TYPES = ("512", "1024", "1024_cascade")
+
+
 class ConfigError(RuntimeError):
     """The environment is missing values or holds inconsistent ones."""
 
@@ -45,6 +49,16 @@ class Settings:
     # it matches profile keywords offline. Optional: the pipeline never needs it.
     anthropic_api_key: str | None = field(default=None, repr=False)
     classifier_model: str = "claude-haiku-5-5"
+
+    # Real generation on a rented GPU (gpu/, decision 0004). Without a URL only
+    # the fixture provider exists.
+    gpu_url: str | None = None
+    # TRELLIS.2's resolution: "512" (fast) or "1024_cascade" (finer detail,
+    # 2-6x the GPU time). When to switch: .env.example and decision 0004.
+    trellis_pipeline_type: str = "512"
+    # What generated assets ship under (F1), as an SPDX identifier. The
+    # generators allow commercial output; this is the owner's choice.
+    generated_output_licence: str = "LicenseRef-Proprietary"
 
 def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
     """Build Settings from mapping. Collects every problem then raises once."""
@@ -86,7 +100,22 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         worker_id=env.get("WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}",
         anthropic_api_key=env.get("ANTHROPIC_API_KEY", "").strip() or None,
         classifier_model=env.get("CLASSIFIER_MODEL", "").strip() or "claude-haiku-5-5",
+        gpu_url=env.get("GPU_URL", "").strip().rstrip("/") or None,
+        trellis_pipeline_type=env.get("TRELLIS_PIPELINE_TYPE", "").strip() or "512",
+        generated_output_licence=(
+            env.get("GENERATED_OUTPUT_LICENCE", "").strip() or "LicenseRef-Proprietary"
+        ),
     )
+
+    if settings.trellis_pipeline_type not in TRELLIS_PIPELINE_TYPES:
+        errors.append(
+            f"TRELLIS_PIPELINE_TYPE must be one of {', '.join(TRELLIS_PIPELINE_TYPES)}, "
+            f"got {settings.trellis_pipeline_type!r}"
+        )
+    if any(c.isspace() for c in settings.generated_output_licence):
+        errors.append("GENERATED_OUTPUT_LICENCE must be an SPDX identifier, without spaces")
+    if settings.gpu_url and not settings.gpu_url.startswith(("http://", "https://")):
+        errors.append(f"GPU_URL must start with http:// or https://, got {settings.gpu_url!r}")
 
     if settings.lease_seconds <= 0:
         errors.append("LEASE_SECONDS must be positive")

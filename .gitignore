@@ -5,3 +5,4 @@ __pycache__/
 .env
 fixtures/generated/
 storage/
+.gpu/

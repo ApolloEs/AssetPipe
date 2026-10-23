@@ -179,10 +179,21 @@ class SeedRecorder:
         self.name = inner.name
         self.model_version = inner.model_version
         self.seeds: list[int] = []
+        self.targets: list[int | None] = []
 
     def generate_mesh(self, image: Path, params: MeshParams, out_dir: Path) -> RawMesh:
         self.seeds.append(params.seed)
+        self.targets.append(params.target_triangles)
         return self.inner.generate_mesh(image, params, out_dir)
+
+
+def test_the_provider_is_asked_for_a_mesh_near_the_profile_budget(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, mesh_task: UUID
+) -> None:
+    """1.5x the prop profile's 20,000: normalize then trims a third, never tenfold."""
+    recorder = SeedRecorder(provider)
+    run_mesh(engine, settings, recorder)
+    assert recorder.targets == [30000]
 
 
 @pytest.mark.parametrize("regenerations", [0, 1, 2])

@@ -1,0 +1,321 @@
+"""The GPU host's inference server: FLUX.2 [klein] concepts and TRELLIS.2 meshes.
+
+Runs on the rented machine, started by gpu/setup.sh once everything is installed:
+
+    python server.py --trellis /root/TRELLIS.2 [--host 127.0.0.1] [--port 8100]
+
+It listens on the instance's own loopback only. The pipeline's worker reaches
+it through an SSH tunnel, so nothing is exposed and the SSH key is the only
+credential. Standard library HTTP, no framework: three endpoints.
+
+    GET  /health    {ready, busy, gpu, vram_free_gb, versions, detail}
+    POST /concepts  {prompt, n, seed} -> {images: [{seed, png (base64)}], seconds, versions}
+    POST /mesh      {image (base64 PNG), seed, target_triangles, pipeline_type}
+                    -> GLB bytes, with X-GPU-Seconds and X-Versions headers
+
+One request runs at a time (a lock), whichever model it needs. FLUX.2 runs
+with model CPU offload, so between requests it holds no GPU memory, and
+TRELLIS.2 keeps the card to itself while it works. Both fit a 24 GB card
+only because they never run together.
+
+The request checks and the concept prompt template are plain functions
+(tests/unit/test_gpu_server.py); torch and the models load only in main().
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import io
+import json
+import os
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+FLUX_MODEL = "black-forest-labs/FLUX.2-klein-4B"
+TRELLIS_MODEL = "microsoft/TRELLIS.2-4B"
+DINOV3_MODEL = "facebook/dinov3-vitl16-pretrain-lvd1689m"
+MIT_REMBG = "ZhengPeng7/BiRefNet"  # not the gated, non-commercial RMBG-2.0 (F2)
+MIT_CONFIG = "pipeline_mit_rembg.json"
+
+PIPELINE_TYPES = ("512", "1024", "1024_cascade")
+MAX_CONCEPTS = 4
+MAX_PROMPT = 2000
+MAX_IMAGE_BYTES = 20 * 2**20
+CONCEPT_SIZE = 1024
+CONCEPT_STEPS = 4  # FLUX.2 [klein] is distilled for 4 steps, guidance 1.0
+# Simplified before export: on a 24 GB card CuMesh ran out of memory at the
+# README's 16.7M faces (spike, decision 0002)
+PRE_EXPORT_FACES = 2_000_000
+DEFAULT_TARGET_TRIANGLES = 200_000
+TEXTURE_SIZE = 2048
+
+# The concept prompt, wrapped so the image suits image-to-3D: one whole object,
+# nothing cropped, a plain background TRELLIS.2's background remover can cut.
+# Any edit bumps the version: it is part of every job's provenance.
+TEMPLATE_VERSION = "1"
+CONCEPT_TEMPLATE = (
+    "{prompt}. A single object, the whole object in view and centred, "
+    "three-quarter view, plain light grey background, soft even studio light, no text"
+)
+
+
+class BadRequest(ValueError):
+    """The request is malformed: answered 400 with the message."""
+
+
+def concept_prompt(prompt: str) -> str:
+    return CONCEPT_TEMPLATE.format(prompt=prompt.strip().rstrip("."))
+
+
+def parse_concepts(body: Any) -> tuple[str, int, int]:
+    if not isinstance(body, dict):
+        raise BadRequest("body must be a JSON object")
+    prompt, n, seed = body.get("prompt"), body.get("n"), body.get("seed")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT:
+        raise BadRequest(f"prompt must be text of 1 to {MAX_PROMPT} characters")
+    if not _whole(n) or not 1 <= n <= MAX_CONCEPTS:
+        raise BadRequest(f"n must be a whole number from 1 to {MAX_CONCEPTS}")
+    if not _whole(seed) or seed < 0:
+        raise BadRequest("seed must be a whole number, 0 or more")
+    return prompt.strip(), n, seed
+
+
+def parse_mesh(body: Any) -> tuple[bytes, int, int, str]:
+    if not isinstance(body, dict):
+        raise BadRequest("body must be a JSON object")
+    try:
+        image = base64.b64decode(body.get("image", ""), validate=True)
+    except (ValueError, TypeError):
+        raise BadRequest("image must be a base64 PNG") from None
+    if not image.startswith(b"\x89PNG") or len(image) > MAX_IMAGE_BYTES:
+        raise BadRequest(f"image must be a PNG of at most {MAX_IMAGE_BYTES // 2**20} MB")
+    seed, target, pipeline_type = body.get("seed"), body.get("target_triangles"), body.get("pipeline_type")
+    if not _whole(seed) or seed < 0:
+        raise BadRequest("seed must be a whole number, 0 or more")
+    if target is None:
+        target = DEFAULT_TARGET_TRIANGLES
+    if not _whole(target) or not 1000 <= target <= 2_000_000:
+        raise BadRequest("target_triangles must be from 1,000 to 2,000,000")
+    if pipeline_type not in PIPELINE_TYPES:
+        raise BadRequest(f"pipeline_type must be one of {', '.join(PIPELINE_TYPES)}")
+    return image, seed, target, pipeline_type
+
+
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+# --- the models (GPU only) ------------------------------------------------------------
+
+
+class Models:
+    """Both pipelines, loaded once. Every call holds the lock: one at a time."""
+
+    def __init__(self, trellis_dir: Path) -> None:
+        import torch
+        from diffusers import Flux2KleinPipeline
+        from huggingface_hub import snapshot_download
+
+        self.torch = torch
+        self.lock = threading.Lock()
+        self.busy = False
+
+        flux_dir = Path(snapshot_download(FLUX_MODEL))
+        self.flux = Flux2KleinPipeline.from_pretrained(str(flux_dir), torch_dtype=torch.bfloat16)
+        self.flux.enable_model_cpu_offload()  # holds no GPU memory between requests
+
+        trellis_root = Path(snapshot_download(TRELLIS_MODEL))
+        config = json.loads((trellis_root / "pipeline.json").read_text())
+        config["args"]["rembg_model"]["args"]["model_name"] = MIT_REMBG
+        (trellis_root / MIT_CONFIG).write_text(json.dumps(config, indent=2))
+        from trellis2.pipelines import Trellis2ImageTo3DPipeline
+
+        self.trellis = Trellis2ImageTo3DPipeline.from_pretrained(str(trellis_root), MIT_CONFIG)
+        self.trellis.cuda()
+
+        self.versions = {
+            "flux2-klein-4b": _revision(flux_dir),
+            "trellis2-4b": _revision(trellis_root),
+            "trellis2-code": _git_commit(trellis_dir),
+            "dinov3": _revision(Path(snapshot_download(DINOV3_MODEL))),
+            "birefnet": _revision(Path(snapshot_download(MIT_REMBG))),
+            "template": TEMPLATE_VERSION,
+        }
+        self.gpu = torch.cuda.get_device_name(0)
+
+    def concepts(self, prompt: str, n: int, seed: int) -> list[dict[str, Any]]:
+        torch = self.torch
+        images = []
+        for i in range(n):
+            image = self.flux(
+                prompt=concept_prompt(prompt),
+                height=CONCEPT_SIZE,
+                width=CONCEPT_SIZE,
+                guidance_scale=1.0,
+                num_inference_steps=CONCEPT_STEPS,
+                generator=torch.Generator(device="cuda").manual_seed(seed + i),
+            ).images[0]
+            buffer = io.BytesIO()
+            image.save(buffer, format="PNG")
+            images.append({"seed": seed + i, "png": base64.b64encode(buffer.getvalue()).decode("ascii")})
+        torch.cuda.empty_cache()
+        return images
+
+    def mesh(self, png: bytes, seed: int, target: int, pipeline_type: str, workdir: Path) -> bytes:
+        import o_voxel
+        from PIL import Image
+
+        torch = self.torch
+        try:
+            meshes = self.trellis.run(Image.open(io.BytesIO(png)), seed=seed, pipeline_type=pipeline_type)
+            mesh = meshes[0]
+            mesh.simplify(PRE_EXPORT_FACES)
+            glb = o_voxel.postprocess.to_glb(
+                vertices=mesh.vertices, faces=mesh.faces,
+                attr_volume=mesh.attrs, coords=mesh.coords,
+                attr_layout=mesh.layout, voxel_size=mesh.voxel_size,
+                aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
+                decimation_target=target, texture_size=TEXTURE_SIZE,
+                remesh=True, remesh_band=1, remesh_project=0, verbose=False,
+            )
+            path = workdir / f"mesh-{time.monotonic_ns()}.glb"
+            glb.export(str(path))  # plain PNG textures: the contract reads them
+            data = path.read_bytes()
+            path.unlink()
+            return data
+        finally:
+            torch.cuda.empty_cache()
+
+    def vram_free_gb(self) -> float:
+        free, _ = self.torch.cuda.mem_get_info()
+        return round(free / 2**30, 1)
+
+
+def _revision(snapshot: Path) -> str:
+    """A Hugging Face snapshot folder is named by its commit: the exact weights."""
+    return snapshot.name[:12]
+
+
+def _git_commit(repo: Path) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", "--short=12", "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+
+# --- HTTP -----------------------------------------------------------------------------
+
+
+class State:
+    models: Models | None = None
+    detail = "loading models"
+    workdir = Path("/tmp")
+
+
+def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path != "/health":
+                return self._json(404, {"error": "not found"})
+            models = state.models
+            if models is None:
+                return self._json(200, {"ready": False, "busy": False, "detail": state.detail})
+            return self._json(200, {
+                "ready": True, "busy": models.busy, "gpu": models.gpu,
+                "vram_free_gb": models.vram_free_gb(), "versions": models.versions,
+                "detail": state.detail,
+            })
+
+        def do_POST(self) -> None:
+            if self.path not in ("/concepts", "/mesh"):
+                return self._json(404, {"error": "not found"})
+            models = state.models
+            if models is None:
+                return self._json(503, {"error": state.detail})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = json.loads(self.rfile.read(length) or b"null")
+                if self.path == "/concepts":
+                    request = parse_concepts(body)
+                else:
+                    request = parse_mesh(body)
+            except (BadRequest, ValueError) as exc:
+                return self._json(400, {"error": str(exc)})
+
+            with models.lock:
+                models.busy = True
+                started = time.monotonic()
+                try:
+                    if self.path == "/concepts":
+                        images = models.concepts(*request)
+                        seconds = time.monotonic() - started
+                        return self._json(200, {
+                            "images": images, "seconds": round(seconds, 2), "versions": models.versions,
+                        })
+                    glb = models.mesh(*request, workdir=state.workdir)
+                    seconds = time.monotonic() - started
+                    self.send_response(200)
+                    self.send_header("Content-Type", "model/gltf-binary")
+                    self.send_header("Content-Length", str(len(glb)))
+                    self.send_header("X-GPU-Seconds", f"{seconds:.2f}")
+                    self.send_header("X-Versions", json.dumps(models.versions))
+                    self.end_headers()
+                    self.wfile.write(glb)
+                except Exception as exc:  # a failed generation is an answer, not a crash
+                    return self._json(500, {"error": f"{type(exc).__name__}: {exc}"[:500]})
+                finally:
+                    models.busy = False
+
+        def _json(self, status: int, payload: dict[str, Any]) -> None:
+            data = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            print(f"{self.log_date_time_string()} {fmt % args}", flush=True)
+
+    return Handler
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--trellis", type=Path, required=True, help="the TRELLIS.2 checkout")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8100)
+    parser.add_argument("--workdir", type=Path, default=Path("/root/gpu-work"))
+    args = parser.parse_args()
+    os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+    state = State()
+    state.workdir = args.workdir
+    args.workdir.mkdir(parents=True, exist_ok=True)
+    # Serve /health at once, so the worker can see it loading instead of nothing
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(state))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"listening on {args.host}:{args.port}, loading models", flush=True)
+
+    started = time.monotonic()
+    models = Models(args.trellis)
+    print(f"models loaded in {time.monotonic() - started:.0f}s: {models.versions}", flush=True)
+    state.detail = "warming up"
+    # The first job of each model is several times slower (kernels compile, caches
+    # fill): pay that now, not on a reviewer's job.
+    warm = models.concepts("a wooden chair", 1, 0)[0]
+    models.mesh(base64.b64decode(warm["png"]), 0, 20000, "512", args.workdir)
+    state.models = models
+    state.detail = f"ready after {time.monotonic() - started:.0f}s"
+    print(state.detail, flush=True)
+    threading.Event().wait()  # serve until killed
+
+
+if __name__ == "__main__":
+    main()

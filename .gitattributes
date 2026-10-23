@@ -1,3 +1,7 @@
 # Vendored third-party files stay byte-for-byte as released (integrity-checked
 # against their published hashes); never let core.autocrlf rewrite them.
 src/assetpipe/web/static/vendor/** -text
+
+# Shell scripts run on Linux (the GPU host, the tunnel container): a CRLF
+# checkout would break them.
+*.sh text eol=lf

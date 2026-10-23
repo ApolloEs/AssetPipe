@@ -52,3 +52,23 @@ def test_the_api_key_never_appears_in_repr() -> None:
     settings = load_settings({**BASE, "ANTHROPIC_API_KEY": "sk-ant-secret"})
     assert settings.anthropic_api_key == "sk-ant-secret"
     assert "sk-ant-secret" not in repr(settings)
+
+
+def test_real_generation_is_off_by_default_and_ships_proprietary() -> None:
+    settings = load_settings(BASE)
+    assert settings.gpu_url is None
+    assert settings.trellis_pipeline_type == "512"
+    assert settings.generated_output_licence == "LicenseRef-Proprietary"
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"TRELLIS_PIPELINE_TYPE": "1536_cascade"}, "TRELLIS_PIPELINE_TYPE"),
+        ({"GENERATED_OUTPUT_LICENCE": "all rights reserved"}, "SPDX"),
+        ({"GPU_URL": "gpu-tunnel:8100"}, "GPU_URL"),
+    ],
+)
+def test_bad_generation_settings_are_refused(env: dict, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load_settings({**BASE, **env})
