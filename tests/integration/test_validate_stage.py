@@ -34,7 +34,7 @@ if not VALIDATOR or not Path(VALIDATOR).is_file():
 NORMALIZED = "tasks/normalize/1/normalized.glb"
 SIZE = 1.8
 MESH_CLAUSES = {"A1", "A2", "A2h", "A4", "B1", "C1", "C2", "C3", "C4", "C5", "C6",
-                "D1", "D2", "D3", "E1", "E2", "E3", "E4"}
+                "D1", "D2", "D3", "E1", "E2", "E3", "E4", "E5"}
 
 
 def golden_box() -> trimesh.Trimesh:

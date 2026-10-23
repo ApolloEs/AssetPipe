@@ -20,7 +20,8 @@ from assetpipe.contract.report import HARD, WARNING, ClauseResult
 # Stored with every validation result, so a failure-rate change can be traced
 # to a rule change. Bump it whenever any clause's meaning or threshold moves.
 # 2: E3 (required PBR maps) and E4 (lightmap UVs) added.
-CONTRACT_VERSION = "2"
+# 3: E5 (texture space used, a warning) added.
+CONTRACT_VERSION = "3"
 
 
 @dataclass(frozen=True)

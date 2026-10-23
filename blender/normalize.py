@@ -13,7 +13,8 @@ through job.json, written by stages/normalize.py:
       "result": "result.json",             written here on success
       "declared_size_meters": 1.8,         longest bounding-box side, in metres
       "up_axis": "+Z",                     where "up" points in the raw file (glTF axes)
-      "profile": {"up_axis": "+Y", "origin": "base_center", "max_triangles": 20000, ...}
+      "profile": {"up_axis": "+Y", "origin": "base_center", "max_triangles": 20000, ...},
+      "diagnose": true                     optional: topology after every operation, in result.json
     }
 
 A fixed list of operations, in order. Each fixes one generator defect; none
@@ -38,12 +39,34 @@ import numpy as np  # bundled with Blender
 from mathutils import Matrix, Quaternion, Vector
 
 MERGE_DISTANCE = 1e-6  # metres, after the raw file's unit-box scale
+# The contract welds positions to this grid before judging topology (C1, C4,
+# C5, C6): WELD_DECIMALS = 6 in src/assetpipe/contract/asset.py, which a test
+# keeps equal. The final mesh must already agree with that weld.
+CONTRACT_WELD_M = 1e-6
 FLAT_AREA_SHARE = 1e-11  # faces below this share of size^2 are deleted (contract C2: 1e-12)
+# A zero-thickness sheet (paper, canvas, a leaf) becomes a closed solid this
+# thick, as a share of the mesh's longest side: 0.35 mm on a 35 cm typewriter.
+SHEET_THICKNESS_SHARE = 1e-3
+# How far apart the copies of a split edge are moved, as a share of the
+# mesh's size: ten times the merge distance, still far below a texel.
+SPLIT_NUDGE_SHARE = 1e-5
 DECIMATE_MARGIN = 0.97  # aim a little under the budget: collapse is not exact
-DECIMATE_PASSES = 4
-UV_ANGLE_LIMIT = math.radians(66.0)
-UV_ISLAND_MARGIN = 0.02
-LIGHTMAP_ISLAND_MARGIN = 0.04  # lightmaps are low resolution: wider gaps
+DECIMATE_PASSES = 12  # an upper bound; a pass that removes too little ends it
+DECIMATE_MIN_PROGRESS = 0.01  # a pass removing under 1% of the faces counts as stalled
+# Neighbouring faces whose normals point more than about 170 degrees apart: a fold
+FOLD_DOT = -0.985
+# Faces more than this far from an island's direction start a new island. At
+# 66 degrees a real generator's crumpled detail (a typewriter's keys) curled
+# back over itself inside one island: 0.25% of the texels overlapped (E2).
+# At 45 it was 0.035%, with the same texture coverage.
+UV_ANGLE_LIMIT = math.radians(45.0)
+# Gaps between UV islands, in pixels of the texture they are packed for. A
+# margin given as a share of UV space (Smart UV Project's own) is paid once
+# per island: on a real generator's mesh, with thousands of islands, it ate
+# the texture and left the islands 0.3% of it.
+UV_GAP_PX = 2  # the bake bleeds colour 16 px into empty space, so 2 px never shows a seam
+LIGHTMAP_GAP_PX = 2  # at LIGHTMAP_SIZE; 3 px already overflowed on a 7,000-island mesh
+LIGHTMAP_SIZE = 512  # the lightmap resolution the gaps are measured for
 # The bake. Distances are shares of the asset's declared size: the decimated
 # surface strays from the source by far less than this.
 BAKE_EXTRUSION = 0.005
@@ -69,6 +92,50 @@ def triangle_count(mesh: bpy.types.Mesh) -> int:
 
 def mesh_objects() -> list[bpy.types.Object]:
     return [obj for obj in bpy.context.scene.objects if obj.type == "MESH"]
+
+
+def topology(obj: bpy.types.Object) -> dict[str, int]:
+    """What the contract's geometry clauses will see, counted on the mesh as it is.
+
+    For diagnosing which operation damages a mesh, not for deciding anything:
+    the contract measures the exported file independently.
+    """
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.normal_update()
+    counts = {"faces": len(bm.faces), "non_manifold_edges": 0, "open_edges": 0,
+              "inconsistent_edges": 0, "folded_pairs": 0, "zero_area_faces": 0}
+    for edge in bm.edges:
+        faces = len(edge.link_faces)
+        if faces == 1:
+            counts["open_edges"] += 1
+        elif faces > 2:
+            counts["non_manifold_edges"] += 1
+        elif faces == 2:
+            a, b = edge.link_loops
+            if a.vert is b.vert:  # both faces run along the edge the same way
+                counts["inconsistent_edges"] += 1
+            elif a.face.normal.dot(b.face.normal) < -0.98:  # neighbours facing opposite ways
+                counts["folded_pairs"] += 1
+    counts["zero_area_faces"] = sum(1 for f in bm.faces if f.calc_area() <= 0.0)
+    # Pieces: faces reachable from each other across shared edges
+    seen: set[int] = set()
+    pieces = 0
+    for face in bm.faces:
+        if face.index in seen:
+            continue
+        pieces += 1
+        stack = [face]
+        seen.add(face.index)
+        while stack:
+            for edge in stack.pop().edges:
+                for other in edge.link_faces:
+                    if other.index not in seen:
+                        seen.add(other.index)
+                        stack.append(other)
+    counts["pieces"] = pieces
+    bm.free()
+    return counts
 
 
 # --- the operations ------------------------------------------------------------
@@ -111,24 +178,40 @@ def merge_objects() -> bpy.types.Object:
 
 def clean_geometry(obj: bpy.types.Object) -> dict[str, int]:
     """Merge duplicate vertices, drop zero-area and stacked duplicate faces,
-    and point every normal outward."""
+    give zero-thickness sheets a hairline thickness, and point every normal outward."""
     bm = bmesh.new()
     bm.from_mesh(obj.data)
     vertices_before = len(bm.verts)
 
+    # A zero-thickness sheet, a generator's way of modelling a thin part
+    # (paper, canvas, a leaf), is two faces on the same points facing opposite
+    # ways. The merge below keeps only one of them, leaving a one-sided flap on
+    # an edge it shares with the body: three faces on one edge (C1), which
+    # decimation then folds. So the pairs are found first, by position, and
+    # tagged; whichever side survives the merge carries the tag.
+    sheet_tag = bm.faces.layers.int.new("sheet")
+    sheet_pairs = _tag_sheets(bm, sheet_tag)
+
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=MERGE_DISTANCE)
     bmesh.ops.dissolve_degenerate(bm, dist=MERGE_DISTANCE, edges=bm.edges)
+    bm.verts.index_update()  # the merge leaves indices stale; the keys below rely on them
 
-    seen: set[frozenset[int]] = set()
+    # Faces still on the same vertices: stacked duplicates (dirty.py makes
+    # these), or both sides of a sheet if the merge kept them. All but one go;
+    # a sheet's survivor keeps its tag.
+    first: dict[frozenset, bmesh.types.BMFace] = {}
     stacked = []
     for face in bm.faces:
-        key = frozenset(v.index for v in face.verts)
-        if key in seen:
+        if first.setdefault(frozenset(face.verts), face) is not face:
             stacked.append(face)
-        else:
-            seen.add(key)
     if stacked:
         bmesh.ops.delete(bm, geom=stacked, context="FACES_ONLY")
+    sheets = _thicken_sheets(bm, [f for f in bm.faces if f[sheet_tag]])
+    bm.faces.layers.int.remove(sheet_tag)  # never exported
+
+    # Surfaces that only touch along a line (sides of a thin part that do not
+    # match triangle for triangle) still put three or more faces on one edge.
+    crowded = _split_crowded_edges(bm, SPLIT_NUDGE_SHARE * _longest_side(bm))
 
     # Degenerate faces can leave vertices with nothing attached.
     loose = [v for v in bm.verts if not v.link_faces]
@@ -139,11 +222,132 @@ def clean_geometry(obj: bpy.types.Object) -> dict[str, int]:
     report = {
         "vertices_merged": vertices_before - len(bm.verts),
         "stacked_faces_removed": len(stacked),
+        "sheet_pairs_found": sheet_pairs,
+        "sheet_faces_thickened": sheets,
+        "crowded_edges_split": crowded,
     }
     bm.to_mesh(obj.data)
     bm.free()
     obj.data.update()
     return report
+
+
+def _make_winding_consistent(bm: bmesh.types.BMesh) -> int:
+    """Flip faces that disagree with their neighbours, keeping each piece's facing.
+
+    Blender's recalc also decides which way is out for every connected piece,
+    by a guess that fails on a piece with holes: it turned a whole decimated
+    typewriter inside out (C4: negative volume). The facing was settled
+    reliably in clean, on the nearly closed mesh. So after the recalc, any
+    piece where most faces flipped is flipped back: only local flips stay fixed.
+    Returns how many pieces were flipped back.
+    """
+    bm.normal_update()
+    before = {face: face.normal.copy() for face in bm.faces}
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.normal_update()
+    restored = 0
+    seen: set = set()
+    for start in bm.faces:
+        if start in seen:
+            continue
+        piece, stack = [], [start]
+        seen.add(start)
+        while stack:
+            face = stack.pop()
+            piece.append(face)
+            for edge in face.edges:
+                for other in edge.link_faces:
+                    if other not in seen:
+                        seen.add(other)
+                        stack.append(other)
+        flipped = sum(1 for face in piece if face.normal.dot(before[face]) < 0)
+        if flipped * 2 > len(piece):
+            bmesh.ops.reverse_faces(bm, faces=piece)
+            restored += 1
+    return restored
+
+
+def _longest_side(bm: bmesh.types.BMesh) -> float:
+    low = Vector((min(v.co[i] for v in bm.verts) for i in range(3)))
+    high = Vector((max(v.co[i] for v in bm.verts) for i in range(3)))
+    return max(high - low)
+
+
+def _split_crowded_edges(bm: bmesh.types.BMesh, nudge: float) -> int:
+    """Split every edge shared by three or more faces. Returns how many.
+
+    That trades a hard C1 failure for a small open seam, which C5 reports as a
+    warning. A split alone leaves the copies in one place, and anything that
+    welds by position (our final merge, the contract's own C1, C3 and C4)
+    joins them again, so each copy is nudged a hairline into its own faces:
+    copies belong to different faces, so they move apart.
+    """
+    crowded = [e for e in bm.edges if len(e.link_faces) > 2]
+    if not crowded:
+        return 0
+    bmesh.ops.split_edges(bm, edges=crowded)
+    together: dict[tuple, list] = {}
+    for vert in bm.verts:
+        key = tuple(round(c / MERGE_DISTANCE) for c in vert.co)
+        together.setdefault(key, []).append(vert)
+    for verts in together.values():
+        if len(verts) < 2:
+            continue
+        for vert in verts:
+            if not vert.link_faces:
+                continue
+            centre = sum((f.calc_center_median() for f in vert.link_faces), Vector()) / len(vert.link_faces)
+            direction = centre - vert.co
+            if direction.length > 0:
+                vert.co += direction.normalized() * nudge
+    return len(crowded)
+
+
+def _tag_sheets(bm: bmesh.types.BMesh, tag) -> int:
+    """Tag both faces of every back-to-back pair. Returns how many pairs.
+
+    Faces are compared by their corners' positions on the merge grid, before
+    any merging. Two faces on the same corners face opposite ways exactly
+    when their corners, read in order, run round in opposite directions.
+    """
+    groups: dict[frozenset, list] = {}
+    for face in bm.faces:
+        corners = [tuple(round(c / MERGE_DISTANCE) for c in v.co) for v in face.verts]
+        groups.setdefault(frozenset(corners), []).append((face, corners))
+    pairs = 0
+    for members in groups.values():
+        if len(members) > 1 and len({_cyclic(corners) for _, corners in members}) > 1:
+            pairs += 1
+            for face, _ in members:
+                face[tag] = 1
+    return pairs
+
+
+def _cyclic(items: list) -> tuple:
+    """The sequence rotated to start at its smallest item: two faces on the same
+    corners face the same way exactly when these are equal."""
+    start = items.index(min(items))
+    return tuple(items[start:] + items[:start])
+
+
+def _thicken_sheets(bm: bmesh.types.BMesh, faces: list) -> int:
+    """Turn zero-thickness sheets into thin closed solids. Returns faces thickened.
+
+    The sheet is split off whatever it touches, so no edge is shared by three
+    faces any more, then given a hairline thickness with rims (bmesh solidify),
+    which makes it a closed shell that decimation and the bake treat like any
+    thin solid. The thickness is a share of the mesh's size: invisible, but far
+    above the merge distance, so the two sides never weld back together.
+    """
+    if not faces:
+        return 0
+    split = bmesh.ops.split(bm, geom=faces, use_only_faces=True)
+    sheet = [g for g in split["geom"] if isinstance(g, bmesh.types.BMFace)]
+    bmesh.ops.recalc_face_normals(bm, faces=sheet)
+    thickness = SHEET_THICKNESS_SHARE * _longest_side(bm)
+    bmesh.ops.solidify(bm, geom=sheet, thickness=thickness)
+    return len(sheet)
 
 
 def final_cleanup(obj: bpy.types.Object, size: float) -> int:
@@ -158,8 +362,11 @@ def final_cleanup(obj: bpy.types.Object, size: float) -> int:
     before = len(bm.faces)
     # Merge again at the final scale: the first merge ran on the unit-box mesh,
     # and decimation brings new near-coincident points.
-    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=size * MERGE_DISTANCE)
-    bmesh.ops.dissolve_degenerate(bm, dist=size * MERGE_DISTANCE, edges=bm.edges)
+    # Never finer than the contract's weld: two points it would join must
+    # already be one here, or it judges edges this mesh does not have.
+    merge = max(size * MERGE_DISTANCE, 2 * CONTRACT_WELD_M)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=merge)
+    bmesh.ops.dissolve_degenerate(bm, dist=merge, edges=bm.edges)
     # dissolve_degenerate only handles short edges. A triangle whose corners
     # lie on one line has long edges and no area; it covers nothing, so it is
     # deleted (a zero-width crack at most, which C5 reports as a warning).
@@ -176,29 +383,70 @@ def final_cleanup(obj: bpy.types.Object, size: float) -> int:
     # normal map needs) only on triangles and quads: it skips them silently
     # for a mesh with any larger polygon.
     bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
+    # The merge above can bring a thin part's sides back onto one edge
+    _split_crowded_edges(bm, max(SPLIT_NUDGE_SHARE * size, 10 * CONTRACT_WELD_M))
+    # Decimation and fold removal can each leave a face flipped against its
+    # neighbours (C4); orientation was last settled before them, in clean.
+    _make_winding_consistent(bm)
     bm.to_mesh(obj.data)
     bm.free()
     obj.data.update()
     return removed
 
 
-def decimate(obj: bpy.types.Object, budget: int) -> int:
-    """Collapse edges until under the profile's triangle budget. Returns passes used."""
-    for attempt in range(DECIMATE_PASSES):
-        current = triangle_count(obj.data)
-        if current <= budget:
-            return attempt
+def decimate(obj: bpy.types.Object, budget: int, record=lambda name: None) -> dict[str, int]:
+    """Collapse edges until under the profile's triangle budget.
+
+    Each pass aims straight for the budget; a stubborn mesh gets more passes,
+    for as long as each still removes a real share of the faces. After every
+    pass, folds are removed (see _remove_folds).
+    """
+    passes = folds = 0
+    while (current := triangle_count(obj.data)) > budget:
         modifier = obj.modifiers.new("decimate", "DECIMATE")
         modifier.decimate_type = "COLLAPSE"
         modifier.ratio = budget * DECIMATE_MARGIN / current
         modifier.use_collapse_triangulate = True
         bake_modifiers(obj)
-    if triangle_count(obj.data) > budget:
-        raise RuntimeError(
-            f"still {triangle_count(obj.data)} triangles after {DECIMATE_PASSES} passes "
-            f"(budget {budget})"
-        )
-    return DECIMATE_PASSES
+        folds += _remove_folds(obj)
+        passes += 1
+        record(f"decimate pass {passes}")
+        if triangle_count(obj.data) > current * (1 - DECIMATE_MIN_PROGRESS) or passes == DECIMATE_PASSES:
+            if triangle_count(obj.data) > budget:
+                raise RuntimeError(
+                    f"decimation stalled at {triangle_count(obj.data)} triangles "
+                    f"after {passes} passes (budget {budget})"
+                )
+    return {"passes": passes, "folds_removed": folds}
+
+
+def _remove_folds(obj: bpy.types.Object) -> int:
+    """Delete triangles that collapse decimation tucked back under a neighbour. Returns how many.
+
+    A fold covers next to nothing, but it breaks three things: its UVs overlap
+    the neighbour's (E2), its tangent cancels the neighbour's (format), and
+    Smart UV Project starts a new island at it. Of each folded pair the
+    smaller face goes; at most a pinhole is left, which C5 only warns about.
+    """
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.normal_update()
+    folded = set()
+    for edge in bm.edges:
+        if len(edge.link_faces) != 2:
+            continue
+        a, b = edge.link_faces
+        if a.normal.dot(b.normal) < FOLD_DOT and a not in folded and b not in folded:
+            folded.add(a if a.calc_area() < b.calc_area() else b)
+    if folded:
+        bmesh.ops.delete(bm, geom=list(folded), context="FACES_ONLY")
+        loose = [v for v in bm.verts if not v.link_faces]
+        if loose:
+            bmesh.ops.delete(bm, geom=loose, context="VERTS")
+        bm.to_mesh(obj.data)
+        obj.data.update()
+    bm.free()
+    return len(folded)
 
 
 def bake_modifiers(obj: bpy.types.Object) -> None:
@@ -289,6 +537,12 @@ def keep_source(obj: bpy.types.Object) -> bpy.types.Object:
 
 
 def smart_project(obj: bpy.types.Object, layer: str, margin: float) -> None:
+    """Unwrap into `layer`, then pack the islands `margin` apart (a share of UV space).
+
+    With thousands of islands the gaps can add up to more than the square, and
+    the packer then spills past 1 instead of shrinking the islands (E1, E4).
+    So the result is checked, and packed again with half the gap until it fits.
+    """
     obj.data.uv_layers.active = obj.data.uv_layers[layer]
     # Edit mode takes in every selected mesh: only the asset may be unwrapped.
     for other in bpy.context.scene.objects:
@@ -296,11 +550,21 @@ def smart_project(obj: bpy.types.Object, layer: str, margin: float) -> None:
     bpy.context.view_layer.objects.active = obj
     bpy.ops.object.mode_set(mode="EDIT")
     bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project(angle_limit=UV_ANGLE_LIMIT, island_margin=margin)
-    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.uv.smart_project(angle_limit=UV_ANGLE_LIMIT, island_margin=0.0)
+    for _ in range(4):
+        bpy.ops.uv.select_all(action="SELECT")
+        bpy.ops.uv.pack_islands(rotate=True, margin_method="FRACTION", margin=margin)
+        bpy.ops.object.mode_set(mode="OBJECT")  # UV data reaches the mesh only in object mode
+        uvs = np.empty(len(obj.data.loops) * 2)
+        obj.data.uv_layers[layer].data.foreach_get("uv", uvs)
+        if uvs.min() >= 0.0 and uvs.max() <= 1.0:
+            return
+        margin /= 2
+        bpy.ops.object.mode_set(mode="EDIT")
+    raise RuntimeError(f"UV islands of {layer!r} do not fit inside 0-1 even with a gap of {margin:.6f}")
 
 
-def unwrap(obj: bpy.types.Object) -> None:
+def unwrap(obj: bpy.types.Object, texture_size: int) -> None:
     """Fresh, non-overlapping texture UVs inside 0-1 (contract E1/E2), then a
     second set for lightmaps (E4) with wider margins, so baked lighting at low
     resolution does not bleed between islands.
@@ -317,8 +581,8 @@ def unwrap(obj: bpy.types.Object) -> None:
     # Layers are looked up by name each time: adding a layer can leave
     # earlier Python references to the collection pointing at stale data.
     texture = mesh.uv_layers[0].name
-    smart_project(obj, texture, UV_ISLAND_MARGIN)
-    smart_project(obj, mesh.uv_layers.new(name="lightmap").name, LIGHTMAP_ISLAND_MARGIN)
+    smart_project(obj, texture, UV_GAP_PX / texture_size)
+    smart_project(obj, mesh.uv_layers.new(name="lightmap").name, LIGHTMAP_GAP_PX / LIGHTMAP_SIZE)
     mesh.uv_layers.active = mesh.uv_layers[texture]
     mesh.uv_layers[texture].active_render = True
 
@@ -341,6 +605,52 @@ def export(glb: str, fbx: str) -> None:
         path_mode="COPY",
         embed_textures=True,
     )
+
+
+def fix_zero_tangents(glb: Path) -> int:
+    """Give every zero-length tangent in the exported GLB a valid one. Returns how many.
+
+    glTF requires unit tangents (the format clause). On a real generator's
+    mesh the exporter's MikkTSpace leaves a handful of corners at zero: sliver
+    triangles whose UVs give no direction, or whose tangent cancels against
+    its neighbours'. Each such corner gets a unit vector perpendicular to its
+    normal. Only those corners change, and the normal map under a sliver
+    covers next to no texels, so nothing visible moves.
+    """
+    data = bytearray(glb.read_bytes())
+    json_length = int.from_bytes(data[12:16], "little")
+    gltf = json.loads(data[20:20 + json_length])
+    binary = 20 + json_length + 8  # the BIN chunk's data starts after its own header
+
+    def view(index: int, components: int) -> tuple[np.ndarray, int]:
+        accessor = gltf["accessors"][index]
+        buffer_view = gltf["bufferViews"][accessor["bufferView"]]
+        if buffer_view.get("byteStride", components * 4) != components * 4:
+            raise RuntimeError("interleaved tangents: not written by Blender's exporter")
+        start = binary + buffer_view.get("byteOffset", 0) + accessor.get("byteOffset", 0)
+        count = accessor["count"]
+        array = np.frombuffer(bytes(data[start:start + count * components * 4]), dtype="<f4")
+        return array.reshape(count, components).copy(), start
+
+    fixed = 0
+    for mesh in gltf.get("meshes", []):
+        for primitive in mesh["primitives"]:
+            attributes = primitive["attributes"]
+            if "TANGENT" not in attributes:
+                continue
+            tangents, start = view(attributes["TANGENT"], 4)
+            normals, _ = view(attributes["NORMAL"], 3)
+            for i in np.flatnonzero(np.linalg.norm(tangents[:, :3], axis=1) < 0.5):
+                normal = Vector(normals[i].tolist())
+                # Any direction perpendicular to the normal is a valid basis
+                helper = Vector((1.0, 0.0, 0.0)) if abs(normal.x) < 0.9 else Vector((0.0, 1.0, 0.0))
+                tangent = normal.cross(helper).normalized()
+                tangents[i] = (tangent.x, tangent.y, tangent.z, 1.0)
+                fixed += 1
+            data[start:start + tangents.nbytes] = tangents.astype("<f4").tobytes()
+    if fixed:
+        glb.write_bytes(bytes(data))
+    return fixed
 
 
 # --- the bake (F4, F5) -------------------------------------------------------------
@@ -562,9 +872,22 @@ def run(job: dict) -> dict:
 
     size = job["declared_size_meters"]
 
+    diagnosis: list[dict] = []
+
+    def record(after: str) -> None:
+        if job.get("diagnose"):
+            diagnosis.append({"after": after, **topology(obj)})
+            # Written as it grows, so a run that fails midway still shows how far it got
+            Path(job["result"] + ".diagnosis.json").write_text(
+                json.dumps(diagnosis, indent=2), encoding="utf-8"
+            )
+
+    record("import")
     cleaned = clean_geometry(obj)
+    record("clean")
     source = keep_source(obj)
-    passes = decimate(obj, profile["max_triangles"])
+    decimation = decimate(obj, profile["max_triangles"], record)
+    record("decimate")
     # Placement is decided on the asset; the source follows each move exactly.
     for step in (
         lambda: orient(obj, job["up_axis"], profile["up_axis"]),
@@ -573,20 +896,25 @@ def run(job: dict) -> dict:
     ):
         source.data.transform(step())
     slivers_removed = final_cleanup(obj, size)
-    unwrap(obj)
+    record("final cleanup")
+    unwrap(obj, profile["texture_size"])
     baked = bake(source, obj, profile["texture_size"], size)
     bpy.data.objects.remove(source, do_unlink=True)
     export(job["output_glb"], job["output_fbx"])
+    tangents_fixed = fix_zero_tangents(Path(job["output_glb"]))
 
     low, high = bounds(obj)
     return {
         "triangles_before": triangles_before,
         "triangles_after": triangle_count(obj.data),
-        "decimate_passes": passes,
+        "decimate_passes": decimation["passes"],
+        "folds_removed": decimation["folds_removed"],
         "slivers_removed": slivers_removed,
         "extent_meters": [round(v, 6) for v in (high - low)],  # Blender axes (Z up)
         "bake": baked,
+        "zero_tangents_fixed": tangents_fixed,
         **cleaned,
+        **({"diagnosis": diagnosis} if job.get("diagnose") else {}),
     }
 
 

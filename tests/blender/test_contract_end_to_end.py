@@ -99,9 +99,9 @@ def test_normalized_output_satisfies_the_contract(fixture: dict) -> None:
 
 
 def test_the_bake_satisfies_the_texturing_clauses(fixture: dict) -> None:
-    """E3 (every map, hard) and E4 (lightmap UVs, a warning: so asserted here)."""
+    """E3 (every map, hard); E4 and E5 (lightmap UVs, texture use: warnings, so asserted here)."""
     results = {r.clause: r for r in verdict_for(fixture, "normalized").results}
-    for clause in ("E1", "E2", "E3", "E4"):
+    for clause in ("E1", "E2", "E3", "E4", "E5"):
         assert results[clause].passed, f"{fixture['name']} {clause}: {results[clause].detail}"
 
 

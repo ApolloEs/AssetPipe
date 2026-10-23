@@ -47,20 +47,40 @@ each at the 512 and 1024 cascade settings.
 
 ## What the spike found in our own pipeline
 
-TRELLIS.2's raw GLBs are clean: winding-consistent, almost no degenerate
-faces, no glTF errors. Our normalize breaks them. Decimating 200k to 20k
-faces in Blender leaves 270–1107 non-manifold edges, inconsistent winding,
-88–138 components and zero-length normals. Every asset was quarantined, and
-three dense 1024 meshes could not be decimated under budget at all. The
-fixtures never showed this, because they are low-poly models with added defects.
+*Corrected 23 Oct, after measuring every step of normalize: the first reading
+above blamed decimation and called the raw meshes clean. They are valid glTF,
+but not clean topology.*
 
-Next:
-- The provider honours `MeshParams.target_triangles` through TRELLIS.2's own
-  decimation (CuMesh), which kept the 200k meshes clean. Then normalize
-  never has to cut tenfold.
-- Normalize removes degenerate faces and recomputes normals after decimating.
-- The UV unwrap of dense meshes slightly exceeds E2's overlap limit
-  (0.27% against 0.1%). Revisit once meshes arrive near budget.
+All 14 spike meshes were quarantined by our normalize at first. The causes, measured:
+
+- **Thin parts are two back-to-back surfaces.** TRELLIS.2 models paper,
+  canvas and leaves as two coincident surfaces facing opposite ways (508 such
+  triangle pairs on the typewriter). Blender's weld kept one side of each,
+  leaving a flap on an edge shared with the body: three faces on one edge (C1)
+  and the inconsistent winding (C4). Normalize now finds the pairs before the
+  weld and gives each sheet a hairline thickness (0.1% of the asset's size).
+- **Surfaces touch along single edges.** Normalize splits every edge still
+  shared by three or more faces and nudges the copies apart, so that no weld,
+  ours or the contract's, joins them again. Its final merge is never finer
+  than the contract's 1 µm weld.
+- **Decimation folds triangles.** A tenfold collapse tucks triangles back under
+  their neighbours. The folds blocked further collapses (the "stalled at 26k"
+  meshes), overlapped in UV space (E2) and split the UVs into thousands of
+  islands. They are removed after each pass; at most a pinhole remains, which
+  C5 reports as a warning.
+- **Zero tangents, not normals,** failed the format clause: a handful of
+  sliver corners got no MikkTSpace tangent. They are replaced after export
+  with a unit tangent perpendicular to the normal.
+- **The textures were nearly empty:** UV islands covered 0.3% of the texture,
+  because Smart UV Project's margin is paid per island. Gaps are now in pixels,
+  and islands are cut at 45° rather than 66°; coverage is about 30%. The
+  contract gained E5 to catch this (decision 0003).
+
+Result: all 14 spike meshes pass the contract, with only C5 (pinholes) and C6
+(separate pieces) as warnings.
+
+Still worth doing upstream: the provider honours `MeshParams.target_triangles`
+through TRELLIS.2's own decimation, so normalize trims a third instead of 90%.
 
 ## Building the GPU image (lessons)
 

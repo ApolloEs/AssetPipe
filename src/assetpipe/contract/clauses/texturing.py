@@ -1,7 +1,7 @@
 """Group E: texturing.
 
 E1/E2 judge the texture UVs (TEXCOORD_0), E3 the material's maps, E4 the
-lightmap UVs (TEXCOORD_1). Normalize bakes every asset onto fresh UVs, so a
+lightmap UVs (TEXCOORD_1), E5 how much of the texture the UVs actually use. Normalize bakes every asset onto fresh UVs, so a
 failure here is a normalize bug, never the generator's.
 
 UV islands are found on the vertices as stored: glTF splits a vertex at every
@@ -26,6 +26,10 @@ OVERLAP_RESOLUTION = 1024
 # Absorbs islands that merely touch; a real overlap claims far more. Chosen,
 # not derived: the golden meshes are what keep it honest.
 OVERLAP_LIMIT = 0.001
+# E5 warns when the texture UVs cover less of the square than this. Fixture
+# assets sit near 46% and real generator meshes near 30%; the 0.3% that first
+# shipped from TRELLIS.2 output (decision 0003) is what it exists to catch.
+MIN_TEXTURE_USE = 0.10
 
 # F4: what every shipped material carries. The same for every asset, so it
 # lives here and not in the profiles.
@@ -199,4 +203,25 @@ def _covered_texels(triangle: np.ndarray) -> tuple[np.ndarray, np.ndarray] | Non
     return ys[inside].astype(np.int64), xs[inside].astype(np.int64)
 
 
-CLAUSES = (e1_uvs_in_unit_square, e2_no_overlapping_islands, e3_required_maps, e4_lightmap_uvs)
+def e5_texture_space_used(asset: LoadedAsset, profile: Profile, expect) -> ClauseResult:
+    """The texture UVs cover a fair share of the square.
+
+    A warning: a mesh whose islands use a sliver of the texture still has
+    every map and no overlap (E2, E3 pass), but its bake is blurry. Measured
+    on the same texel grid as E2.
+    """
+    title = "texture space used"
+    if asset.uv is None:
+        return ClauseResult("E5", title, WARNING, False, {"reason": "no UV coordinates"})
+    covered = overlap_detail(asset.uv, asset.faces)["covered_texels"]
+    share = covered / OVERLAP_RESOLUTION**2
+    return ClauseResult(
+        "E5", title, WARNING, share >= MIN_TEXTURE_USE,
+        {"used_share": round(share, 4), "minimum": MIN_TEXTURE_USE, "resolution": OVERLAP_RESOLUTION},
+    )
+
+
+CLAUSES = (
+    e1_uvs_in_unit_square, e2_no_overlapping_islands, e3_required_maps, e4_lightmap_uvs,
+    e5_texture_space_used,
+)

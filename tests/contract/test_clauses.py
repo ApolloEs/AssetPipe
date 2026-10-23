@@ -157,7 +157,7 @@ def test_the_golden_mesh_passes_every_clause(tmp_path: Path) -> None:
     failed = {c: r.detail for c, r in results.items() if not r.passed}
     assert failed == {}
     expected = {"A1", "A2", "A2h", "A4", "B1", "C1", "C2", "C3", "C4", "C5", "C6",
-                "D1", "D2", "D3", "E1", "E2", "E3", "E4"}
+                "D1", "D2", "D3", "E1", "E2", "E3", "E4", "E5"}
     assert set(results) == expected
 
 
@@ -367,6 +367,22 @@ def test_e4_lightmap_uvs_outside_the_unit_square(tmp_path: Path) -> None:
     mesh = unwrapped(resting_box())
     outside = grid_uv(len(mesh.faces)) + 0.5
     assert not results_for(write(mesh, tmp_path / "a.glb", lightmap=outside), tmp_path)["E4"].passed
+
+
+def test_e5_a_well_used_texture_passes(tmp_path: Path) -> None:
+    result = results_for(unwrapped(resting_box()), tmp_path)["E5"]
+    assert result.passed and result.detail["used_share"] > 0.2
+
+
+def test_e5_tiny_islands_only_warn(tmp_path: Path) -> None:
+    """Islands shrunk into a corner: nothing overlaps or leaves the square,
+    but the bake would be a blur. What TRELLIS.2 meshes first shipped as."""
+    mesh = unwrapped(resting_box())
+    mesh.visual.uv = mesh.visual.uv * 0.1
+    results = results_for(mesh, tmp_path)
+    assert not results["E5"].passed and results["E5"].severity == "warning"
+    assert results["E5"].detail["used_share"] < 0.01
+    assert results["E1"].passed and results["E2"].passed
 
 
 def test_read_accessor_honours_stride_and_normalization() -> None:
