@@ -1,7 +1,7 @@
 """Rent, prepare and release the GPU host. Runs on this machine; drives the vastai CLI.
 
     uv run python gpu/rent.py offers            the cheapest suitable machines (free)
-    uv run python gpu/rent.py up --offer ID     rent one, install, start the server (billing starts)
+    uv run python gpu/rent.py up --offer ID [ID ...]   rent the first that starts, install, start the server
     uv run python gpu/rent.py wait              until the server is ready (setup takes ~20-25 min)
     uv run python gpu/rent.py status            instance, setup progress, server health
     uv run python gpu/rent.py down              destroy it, and confirm nothing is billing
@@ -46,8 +46,12 @@ OFFER_QUERY = (
 # Ampere and Ada only (compute capability 8.x): TRELLIS.2's pinned stack does
 # not build for Blackwell (decision 0002)
 ARCH_RANGE = (800, 900)
+# NVIDIA's CMP cards are mining hardware sold without the usual compute
+# support; vast.ai lists them among 24 GB Ampere cards
+EXCLUDED_PREFIXES = ("CMP",)
 
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess]
+CRLF, LF = bytes([13, 10]), bytes([10])
 
 
 def run(cmd: Sequence[str], *, input: bytes | None = None, check: bool = True) -> subprocess.CompletedProcess:
@@ -69,7 +73,11 @@ def vast(runner: Runner, *args: str) -> Any:
 def suitable(offers: list[dict]) -> list[dict]:
     """Cheapest first, Ampere and Ada only."""
     low, high = ARCH_RANGE
-    kept = [o for o in offers if low <= int(o.get("compute_cap") or 0) < high]
+    kept = [
+        o for o in offers
+        if low <= int(o.get("compute_cap") or 0) < high
+        and not str(o.get("gpu_name", "")).startswith(EXCLUDED_PREFIXES)
+    ]
     return sorted(kept, key=lambda o: o["dph_total"])
 
 
@@ -95,32 +103,46 @@ class OfferGone(SystemExit):
     """The machine was rented by someone else first: pick another offer."""
 
 
-def create(runner: Runner, offer_id: int, poll: float = 10.0, timeout: float = 600.0) -> dict:
-    """Rent the offer and wait until it runs. A start that comes back queued
-    means the GPU went to someone else: the empty instance is destroyed at once,
-    since it would bill for disk while waiting for nothing."""
+def create(runner: Runner, offer_id: int, poll: float = 10.0, timeout: float = 1800.0) -> dict:
+    """Rent the offer and wait until it runs.
+
+    Listings go stale within minutes: an offer rented elsewhere meanwhile
+    cannot be scheduled. --cancel-unavail makes vast.ai refuse it outright;
+    without it, vast.ai creates a stopped instance that bills for disk while
+    waiting for nothing. One that slips through is destroyed at once.
+    """
     reply = vast(
         runner, "create", "instance", str(offer_id), "--image", IMAGE, "--disk", str(DISK_GB),
         "--ssh", "--direct", "--label", LABEL, "--onstart-cmd", "touch /root/.no_auto_tmux",
+        "--cancel-unavail",
     )
     instance_id = (reply or {}).get("new_contract")
     if not instance_id:
-        raise SystemExit(f"vastai create failed: {reply}")
+        raise OfferGone(f"offer {offer_id} is no longer available: {reply}")
     if not reply.get("success"):
         destroy(runner, instance_id)
-        raise OfferGone(f"offer {offer_id} was taken before it started; instance {instance_id} destroyed")
+        raise OfferGone(f"offer {offer_id} could not start (create said {reply}); instance {instance_id} destroyed")
 
+    # A host without the PyTorch image cached downloads ~10 GB first ("loading")
     deadline = time.monotonic() + timeout
+    last_message = None
     while time.monotonic() < deadline:
         instance = vast(runner, "show", "instance", str(instance_id)) or {}
         if instance.get("actual_status") == "running":
             return instance
+        message = f"{instance.get('actual_status')}: {instance.get('status_msg') or ''}".strip()
+        if message != last_message:
+            print(f"{time.strftime('%H:%M:%S')}  instance {instance_id} {message[:160]}", flush=True)
+            last_message = message
         if instance.get("intended_status") == "stopped":
             destroy(runner, instance_id)
-            raise OfferGone(f"offer {offer_id} was taken before it started; instance {instance_id} destroyed")
+            raise OfferGone(
+                f"offer {offer_id} was queued instead of started ({instance.get('status_msg')}); "
+                f"instance {instance_id} destroyed"
+            )
         time.sleep(poll)
     destroy(runner, instance_id)
-    raise SystemExit(f"instance {instance_id} did not start within {timeout:.0f}s; destroyed")
+    raise OfferGone(f"instance {instance_id} did not start within {timeout:.0f}s; destroyed")
 
 
 def destroy(runner: Runner, instance_id: int) -> None:
@@ -132,12 +154,26 @@ def billing(runner: Runner) -> list[dict]:
     return vast(runner, "show", "instances") or []
 
 
-def ssh_address(instance: dict) -> tuple[str, int]:
-    """The direct address when the host has one (faster), else vast.ai's proxy."""
+def ssh_addresses(instance: dict) -> list[tuple[str, int]]:
+    """The direct address first (faster) when the host has one, then vast.ai's
+    proxy: some hosts' firewalls drop the direct port."""
+    addresses = []
     ports = (instance.get("ports") or {}).get("22/tcp") or []
     if instance.get("public_ipaddr") and ports:
-        return instance["public_ipaddr"], int(ports[0]["HostPort"])
-    return instance["ssh_host"], int(instance["ssh_port"])
+        addresses.append((instance["public_ipaddr"], int(ports[0]["HostPort"])))
+    if instance.get("ssh_host") and instance.get("ssh_port"):
+        addresses.append((instance["ssh_host"], int(instance["ssh_port"])))
+    return addresses
+
+
+def reachable(addresses: list[tuple[str, int]], tries: int = 6, pause: float = 10.0) -> tuple[str, int]:
+    """The first address that answers SSH; sshd can take a moment after `running`."""
+    for _ in range(tries):
+        for host, port in addresses:
+            if run(ssh_command(host, port, "true"), check=False).returncode == 0:
+                return host, port
+        time.sleep(pause)
+    raise SystemExit(f"could not reach the instance over SSH at any of {addresses}")
 
 
 # --- the Hugging Face token --------------------------------------------------------------
@@ -156,16 +192,17 @@ def check_token(token: str, opener: Callable = urllib.request.urlopen) -> str:
     """The token's user name, if it is valid and can read the gated DINOv3 weights."""
     context = ssl.create_default_context()  # the system's certificates, like the browser
 
-    def get(url: str) -> Any:
+    def get(url: str) -> bytes:
         request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
         with opener(request, timeout=20, context=context) as response:
-            return json.loads(response.read() or b"{}")
+            return response.read()
 
     try:
-        user = get("https://huggingface.co/api/whoami-v2")["name"]
+        user = json.loads(get("https://huggingface.co/api/whoami-v2"))["name"]
     except urllib.error.HTTPError as exc:
         raise SystemExit(f"Hugging Face rejected HF_TOKEN ({exc.code}): check .env") from None
     try:
+        # Only the status counts: the body is not JSON
         get(f"https://huggingface.co/api/models/{GATED_MODEL}/auth-check")
     except urllib.error.HTTPError as exc:
         raise SystemExit(f"HF_TOKEN cannot read {GATED_MODEL} ({exc.code}): accept its licence on huggingface.co") from None
@@ -193,17 +230,18 @@ START = (
 
 def prepare(host: str, port: int, token: str) -> None:
     """Copy the token and gpu/ up, then start setup and the server in tmux."""
-    for attempt in range(10):  # sshd can take a moment after the instance reports running
-        if run(ssh_command(host, port, "mkdir -p /root/gpu /root/.cache/huggingface"), check=False).returncode == 0:
-            break
-        time.sleep(10)
-    else:
-        raise SystemExit(f"could not reach the instance over SSH at {host}:{port}")
+    run(ssh_command(host, port, "mkdir -p /root/gpu /root/.cache/huggingface"))
     run(ssh_command(host, port, "umask 077; cat > /root/.cache/huggingface/token"), input=token.encode())
+    # Uploaded with LF line endings whatever the checkout has: bash on the host
+    # reads a CRLF script's `set -o pipefail` as an unknown option
+    upload = STATE / "upload"
+    upload.mkdir(parents=True, exist_ok=True)
+    for name in ("setup.sh", "server.py"):
+        (upload / name).write_bytes((ROOT / "gpu" / name).read_bytes().replace(CRLF, LF))
     run([
         "scp", "-i", str(SSH_KEY), "-P", str(port), "-o", "StrictHostKeyChecking=accept-new",
         "-o", f"UserKnownHostsFile={STATE / 'known_hosts'}", "-o", "LogLevel=ERROR",
-        str(ROOT / "gpu" / "setup.sh"), str(ROOT / "gpu" / "server.py"), f"root@{host}:/root/gpu/",
+        str(upload / "setup.sh"), str(upload / "server.py"), f"root@{host}:/root/gpu/",
     ])
     run(ssh_command(host, port, START))
 
@@ -241,8 +279,15 @@ def cmd_up(args: argparse.Namespace) -> None:
         raise SystemExit(f"an instance is already on record: {load_instance()['id']} (run `down` first)")
     print(f"Hugging Face token OK for {check_token(hf_token())}")
     STATE.mkdir(exist_ok=True)
-    instance = create(run, args.offer)
-    host, port = ssh_address(instance)
+    for offer_id in args.offer:
+        try:
+            instance = create(run, offer_id)
+            break
+        except OfferGone as exc:
+            print(exc, flush=True)
+    else:
+        raise SystemExit("none of the offers could start; list them again with `offers`")
+    host, port = reachable(ssh_addresses(instance))
     record = {
         "id": instance["id"], "host": host, "port": port, "gpu": instance.get("gpu_name"),
         "dph_total": instance.get("dph_total"), "started": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -306,7 +351,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("offers").set_defaults(func=cmd_offers)
     up = sub.add_parser("up")
-    up.add_argument("--offer", type=int, required=True)
+    up.add_argument("--offer", type=int, nargs="+", required=True, help="tried in this order")
     up.set_defaults(func=cmd_up)
     sub.add_parser("status").set_defaults(func=cmd_status)
     wait = sub.add_parser("wait")

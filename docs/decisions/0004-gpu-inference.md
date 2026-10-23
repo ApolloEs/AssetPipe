@@ -51,3 +51,41 @@ need about 13 GB and over 15 GB.
   - An instance that starts queued is destroyed at once, since it bills for disk
     while waiting for nothing.
   - `down` confirms nothing is left billing.
+
+## The first real run (23 Oct, RTX 3090, $0.48 in all)
+
+Two prompts no fixture covers, both from the New job form to DONE, every task
+on its first attempt.
+
+| | "a wooden rocking horse" | "a small potted fern" |
+|---|---|---|
+| Classifier (Haiku) | prop | foliage |
+| Concepts (FLUX.2, 4 images) | 70 s | 70 s |
+| Mesh (TRELLIS.2, 512) | 67 GPU-s, 29,874 triangles | 33 GPU-s, 29,146 triangles |
+| After normalize | 19,399 triangles | 19,352 triangles |
+| Contract | warnings only: C5 (7 open edges), C6 (8 pieces) | warnings only: C5 (190), C6 (36) |
+| E5, texture used | 40% | 30% |
+| F1 | passes, `LicenseRef-Proprietary` | passes |
+
+- **Normalize now trims a third:** the provider asked TRELLIS.2 for 30,000
+  triangles and got about that. The spike's tenfold cuts left thousands of
+  pinholes; the rocking horse has 7 open edges.
+- **The fern shows when to switch to 1024:** its fine leaflets merged into
+  coarser fronds at 512.
+- **FLUX.2 [klein]:** about 14 s per 1024 px image with CPU offload, 7.8 GB peak.
+  The wrapped prompt gave a whole object on a plain background every time.
+
+What the run fixed along the way (in `gpu/`):
+- diffusers 0.40 and later need `huggingface_hub>=1.23`, which transformers 4.57
+  cannot have. `diffusers==0.39.0` is the newest that fits, and it needs
+  `accelerate` for the offload.
+- **Offers go stale within minutes.** `rent.py` now creates with
+  `--cancel-unavail`, so a taken offer creates nothing, and `up` accepts several
+  offers to try in order. A host without the PyTorch image cached took over
+  10 minutes to start, so the start wait is 30 minutes, with progress shown.
+- **Some hosts' firewalls drop the direct SSH port.** `rent.py` falls back to
+  vast.ai's SSH proxy, and the tunnel works through it.
+- Scripts are uploaded with LF line endings whatever the checkout has: a CRLF
+  `setup.sh` fails at `set -o pipefail`.
+- NVIDIA's CMP mining cards are left out of the offers.
+- Hugging Face answers its access check with an empty body: only the status counts.

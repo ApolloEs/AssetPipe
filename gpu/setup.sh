@@ -15,8 +15,10 @@ TRELLIS_COMMIT=75fbf01  # the spike's checkout
 CUMESH_COMMIT=12289e1062f0603f2f0d0771b02e1395d247f26f  # what the spike built
 TRANSFORMERS=transformers==4.57.6  # 5.x moved DINOv3's layers and loads BiRefNet in half precision
 FLASH_ATTN=flash-attn==2.7.3  # a prebuilt wheel exists for torch 2.6 / cu12
-# The first release with Flux2KleinPipeline; pinned exactly once the first run records it
-DIFFUSERS=${DIFFUSERS:-diffusers}
+# The newest diffusers with Flux2KleinPipeline that still works with transformers 4.x:
+# from 0.40 it needs huggingface_hub>=1.23, and transformers 4.57 needs it below 1.0.
+# Model CPU offload (FLUX.2 waits off the card) needs accelerate.
+DIFFUSERS="diffusers==0.39.0 accelerate==1.15.0"
 EIGEN_MIRROR=https://github.com/eigen-mirror/eigen.git
 
 WORK=/root
@@ -95,7 +97,7 @@ cuda_extensions() {
 }
 
 flux() {
-  pip install -q "$DIFFUSERS"
+  pip install -q $DIFFUSERS
   # diffusers must not drag transformers to 5.x: pin it back, then prove both import
   pip install -q "$TRANSFORMERS"
 }

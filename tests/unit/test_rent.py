@@ -43,6 +43,8 @@ def offer(id: int, dph: float, cap: int) -> dict:
 def test_offers_are_cheapest_first_and_only_ampere_or_ada() -> None:
     rows = [offer(1, 0.40, 890), offer(2, 0.30, 1200), offer(3, 0.28, 860), offer(4, 0.90, 800)]
     assert [o["id"] for o in rent.suitable(rows)] == [3, 1, 4]  # the Blackwell 5090 is left out
+    mining = {**offer(5, 0.10, 800), "gpu_name": "CMP 170HX"}
+    assert rent.suitable([mining]) == []
 
 
 def test_a_start_that_comes_back_queued_is_destroyed_at_once() -> None:
@@ -51,6 +53,15 @@ def test_a_start_that_comes_back_queued_is_destroyed_at_once() -> None:
     with pytest.raises(rent.OfferGone):
         rent.create(fake, 41644200, poll=0)
     assert fake.destroyed() == ["55"]
+
+
+def test_an_offer_refused_outright_creates_nothing() -> None:
+    """With --cancel-unavail, a taken offer is an error and no instance exists."""
+    fake = FakeVast({"create instance": [{"success": False, "error": "no_such_ask"}]})
+    with pytest.raises(rent.OfferGone, match="no longer available"):
+        rent.create(fake, 1, poll=0)
+    assert fake.destroyed() == []
+    assert "--cancel-unavail" in fake.calls[0]
 
 
 def test_an_instance_left_stopped_is_destroyed_too() -> None:
@@ -76,8 +87,8 @@ def test_a_running_instance_is_returned() -> None:
 def test_direct_ssh_is_preferred_over_the_proxy() -> None:
     direct = {"public_ipaddr": "50.1.2.3", "ports": {"22/tcp": [{"HostPort": "21031"}]},
               "ssh_host": "ssh2.vast.ai", "ssh_port": 33230}
-    assert rent.ssh_address(direct) == ("50.1.2.3", 21031)
-    assert rent.ssh_address({**direct, "ports": {}}) == ("ssh2.vast.ai", 33230)
+    assert rent.ssh_addresses(direct) == [("50.1.2.3", 21031), ("ssh2.vast.ai", 33230)]
+    assert rent.ssh_addresses({**direct, "ports": {}}) == [("ssh2.vast.ai", 33230)]
 
 
 def test_the_token_is_read_from_env_without_quotes(tmp_path) -> None:
@@ -95,6 +106,8 @@ def fake_opener(statuses: dict[str, int]):
         for part, status in statuses.items():
             if part in url and status != 200:
                 raise urllib.error.HTTPError(url, status, "no", {}, io.BytesIO(b""))
+        if "auth-check" in url:
+            return io.BytesIO(b"")  # Hugging Face answers this one with no JSON body
         return io.BytesIO(json.dumps({"name": "someone"}).encode())
     return opener
 
