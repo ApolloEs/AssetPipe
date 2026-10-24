@@ -82,12 +82,19 @@ through an SSH tunnel, so nothing is exposed.
 1. Set `HF_TOKEN` in `.env` (see `.env.example`), and set up the vast.ai CLI once
    (`uv tool install vastai --with pip-system-certs`, `vastai set api-key …`).
 2. `uv run python gpu/rent.py offers`: the cheapest suitable machines (free).
-3. `uv run python gpu/rent.py up --offer ID`: billing starts. Installs and starts
-   the server in about 20–25 minutes; `uv run python gpu/rent.py wait` follows it.
+3. `uv run python gpu/rent.py up --offer ID [ID …]`: billing starts. With
+   `GPU_IMAGE` set (the prebuilt image, below) the server is up in about 5–10
+   minutes; otherwise the full setup takes 12–25. `uv run python gpu/rent.py wait`
+   follows it.
 4. `docker compose --profile gpu up -d`, with `GPU_URL=http://gpu-tunnel:8100` in
    `.env`: the New job form now offers `trellis2`.
 5. **`uv run python gpu/rent.py down` when done**: destroys the machine and confirms
    nothing is billing. An instance left running costs money by the hour.
+
+The prebuilt image: `uv run python gpu/rent.py build-image --repo <you>/assetpipe-gpu
+--push` (after `docker login`) builds `gpu/Dockerfile` here, no GPU needed, tags it
+with the commit and pushes it; then set `GPU_IMAGE` in `.env`. It holds no weights
+and no secrets.
 
 `TRELLIS_PIPELINE_TYPE` picks TRELLIS.2's resolution: `512` by default, and
 `1024_cascade` when thin parts go missing, fine detail looks lumpy, or an asset

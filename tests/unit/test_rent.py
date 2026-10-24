@@ -118,3 +118,27 @@ def test_the_token_check_names_what_is_wrong() -> None:
         rent.check_token("hf_hf_x", fake_opener({"whoami": 401}))
     with pytest.raises(SystemExit, match="cannot read"):
         rent.check_token("hf_x", fake_opener({"auth-check": 403}))
+
+
+def test_the_prebuilt_image_only_downloads_weights() -> None:
+    assert "setup.sh weights" in rent.start_command("weights")
+    assert "setup.sh all" in rent.start_command("all")
+    assert "server.py" in rent.start_command("weights")
+
+
+def test_create_rents_the_image_it_is_given() -> None:
+    fake = FakeVast({
+        "create instance": [{"success": True, "new_contract": 58}],
+        "show instance": [{"actual_status": "running", "intended_status": "running", "id": 58}],
+    })
+    rent.create(fake, 1, "someone/assetpipe-gpu:abc", poll=0)
+    create_call = fake.calls[0]
+    assert create_call[create_call.index("--image") + 1] == "someone/assetpipe-gpu:abc"
+
+
+def test_settings_are_read_from_env_unquoted(tmp_path) -> None:
+    env = tmp_path / ".env"
+    env.write_text("GPU_IMAGE='someone/assetpipe-gpu:abc'\nEMPTY=\n", encoding="utf-8")
+    assert rent.env_value("GPU_IMAGE", env) == "someone/assetpipe-gpu:abc"
+    assert rent.env_value("EMPTY", env) is None
+    assert rent.env_value("MISSING", env) is None

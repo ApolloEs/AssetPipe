@@ -2,6 +2,11 @@
 
     uv run python gpu/rent.py offers            the cheapest suitable machines (free)
     uv run python gpu/rent.py up --offer ID [ID ...]   rent the first that starts, install, start the server
+    uv run python gpu/rent.py build-image --repo USER/assetpipe-gpu [--push]
+
+With GPU_IMAGE set in .env, `up` starts from that prebuilt image (gpu/Dockerfile)
+and only downloads the weights; without it, or with --from-scratch, it installs
+everything on the stock PyTorch image, as gpu/setup.sh does.
     uv run python gpu/rent.py wait              until the server is ready (setup takes ~20-25 min)
     uv run python gpu/rent.py status            instance, setup progress, server health
     uv run python gpu/rent.py down              destroy it, and confirm nothing is billing
@@ -32,7 +37,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".gpu"
 INSTANCE_FILE = STATE / "instance.json"
 SSH_KEY = Path.home() / ".ssh" / "vast_ed25519"
-IMAGE = "pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel"
+BASE_IMAGE = "pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel"
 DISK_GB = 120
 LABEL = "assetpipe-gpu"
 GATED_MODEL = "facebook/dinov3-vitl16-pretrain-lvd1689m"
@@ -103,7 +108,9 @@ class OfferGone(SystemExit):
     """The machine was rented by someone else first: pick another offer."""
 
 
-def create(runner: Runner, offer_id: int, poll: float = 10.0, timeout: float = 1800.0) -> dict:
+def create(
+    runner: Runner, offer_id: int, image: str = BASE_IMAGE, poll: float = 10.0, timeout: float = 1800.0,
+) -> dict:
     """Rent the offer and wait until it runs.
 
     Listings go stale within minutes: an offer rented elsewhere meanwhile
@@ -112,7 +119,7 @@ def create(runner: Runner, offer_id: int, poll: float = 10.0, timeout: float = 1
     waiting for nothing. One that slips through is destroyed at once.
     """
     reply = vast(
-        runner, "create", "instance", str(offer_id), "--image", IMAGE, "--disk", str(DISK_GB),
+        runner, "create", "instance", str(offer_id), "--image", image, "--disk", str(DISK_GB),
         "--ssh", "--direct", "--label", LABEL, "--onstart-cmd", "touch /root/.no_auto_tmux",
         "--cancel-unavail",
     )
@@ -179,13 +186,21 @@ def reachable(addresses: list[tuple[str, int]], tries: int = 6, pause: float = 1
 # --- the Hugging Face token --------------------------------------------------------------
 
 
-def hf_token(env_file: Path = ROOT / ".env") -> str:
+def env_value(name: str, env_file: Path = ROOT / ".env") -> str | None:
+    """A setting from .env, unquoted; None when absent or empty."""
     for line in env_file.read_text(encoding="utf-8").splitlines():
-        if line.startswith("HF_TOKEN="):
-            token = line.split("=", 1)[1].strip().strip('"').strip("'")
-            if token:
-                return token
-    raise SystemExit("HF_TOKEN is not set in .env")
+        if line.startswith(f"{name}="):
+            value = line.split("=", 1)[1].strip().strip('"').strip("'")
+            if value:
+                return value
+    return None
+
+
+def hf_token(env_file: Path = ROOT / ".env") -> str:
+    token = env_value("HF_TOKEN", env_file)
+    if not token:
+        raise SystemExit("HF_TOKEN is not set in .env")
+    return token
 
 
 def check_token(token: str, opener: Callable = urllib.request.urlopen) -> str:
@@ -220,16 +235,22 @@ def ssh_command(host: str, port: int, *remote: str) -> list[str]:
     ]
 
 
-START = (
-    "tmux new-session -d -s gpu "
-    "'bash /root/gpu/setup.sh > /root/setup.log 2>&1 && cd /root/TRELLIS.2 && "
-    "PYTHONPATH=/root/TRELLIS.2 python /root/gpu/server.py --trellis /root/TRELLIS.2 "
-    "> /root/server.log 2>&1; echo GPU_EXIT=$? >> /root/setup.log'"
-)
+def start_command(phase: str) -> str:
+    """Setup's phase in tmux, then the server: `all` on the stock image,
+    `weights` on the prebuilt one, which has everything else."""
+    return (
+        "tmux new-session -d -s gpu "
+        f"'bash /root/gpu/setup.sh {phase} > /root/setup.log 2>&1 && cd /root/TRELLIS.2 && "
+        "PYTHONPATH=/root/TRELLIS.2 python /root/gpu/server.py --trellis /root/TRELLIS.2 "
+        "> /root/server.log 2>&1; echo GPU_EXIT=$? >> /root/setup.log'"
+    )
 
 
-def prepare(host: str, port: int, token: str) -> None:
-    """Copy the token and gpu/ up, then start setup and the server in tmux."""
+def prepare(host: str, port: int, token: str, phase: str = "all") -> None:
+    """Copy the token and gpu/ up, then start setup and the server in tmux.
+
+    server.py and setup.sh are uploaded even onto the prebuilt image: they
+    change more often than the environment does."""
     run(ssh_command(host, port, "mkdir -p /root/gpu /root/.cache/huggingface"))
     run(ssh_command(host, port, "umask 077; cat > /root/.cache/huggingface/token"), input=token.encode())
     # Uploaded with LF line endings whatever the checkout has: bash on the host
@@ -243,7 +264,7 @@ def prepare(host: str, port: int, token: str) -> None:
         "-o", f"UserKnownHostsFile={STATE / 'known_hosts'}", "-o", "LogLevel=ERROR",
         str(upload / "setup.sh"), str(upload / "server.py"), f"root@{host}:/root/gpu/",
     ])
-    run(ssh_command(host, port, START))
+    run(ssh_command(host, port, start_command(phase)))
 
 
 def remote_status(host: str, port: int) -> dict[str, Any]:
@@ -277,11 +298,13 @@ def cmd_offers(args: argparse.Namespace) -> None:
 def cmd_up(args: argparse.Namespace) -> None:
     if INSTANCE_FILE.is_file():
         raise SystemExit(f"an instance is already on record: {load_instance()['id']} (run `down` first)")
+    image = None if args.from_scratch else env_value("GPU_IMAGE")
     print(f"Hugging Face token OK for {check_token(hf_token())}")
+    print(f"starting from {image or BASE_IMAGE + ' (full setup)'}")
     STATE.mkdir(exist_ok=True)
     for offer_id in args.offer:
         try:
-            instance = create(run, offer_id)
+            instance = create(run, offer_id, image or BASE_IMAGE)
             break
         except OfferGone as exc:
             print(exc, flush=True)
@@ -295,8 +318,29 @@ def cmd_up(args: argparse.Namespace) -> None:
     INSTANCE_FILE.write_text(json.dumps(record, indent=2), encoding="utf-8")
     shutil.copyfile(SSH_KEY, STATE / "ssh_key")  # for the gpu-tunnel container
     print(f"instance {record['id']} running ({record['gpu']}, ${record['dph_total']:.3f}/h), SSH {host}:{port}")
-    prepare(host, port, hf_token())
-    print("setup and server started in tmux; `wait` follows them (about 20-25 min)")
+    prepare(host, port, hf_token(), "weights" if image else "all")
+    print(f"{'weights' if image else 'setup'} and server started in tmux; `wait` follows them "
+          f"({'about 5-10 min' if image else 'about 12-25 min'})")
+
+
+def image_tag(repo: str) -> str:
+    """The repository at this commit: the image is named by the code it was built from."""
+    commit = run(["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"]).stdout.decode().strip()
+    dirty = run(["git", "-C", str(ROOT), "status", "--porcelain", "--", "gpu"]).stdout.strip()
+    if dirty:
+        raise SystemExit("gpu/ has uncommitted changes: commit them, so the tag names what is in the image")
+    return f"{repo}:{commit}"
+
+
+def cmd_build_image(args: argparse.Namespace) -> None:
+    tag = image_tag(args.repo)
+    # Streamed, not captured: a first build compiles for half an hour or more
+    subprocess.run(["docker", "build", "-f", str(ROOT / "gpu" / "Dockerfile"), "-t", tag,
+                    str(ROOT / "gpu")], check=True)
+    print(f"built {tag}")
+    if args.push:
+        subprocess.run(["docker", "push", tag], check=True)
+        print(f"pushed {tag}; set GPU_IMAGE={tag} in .env")
 
 
 def cmd_status(args: argparse.Namespace) -> dict:
@@ -352,7 +396,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     sub.add_parser("offers").set_defaults(func=cmd_offers)
     up = sub.add_parser("up")
     up.add_argument("--offer", type=int, nargs="+", required=True, help="tried in this order")
+    up.add_argument("--from-scratch", action="store_true", help="ignore GPU_IMAGE: install on the stock image")
     up.set_defaults(func=cmd_up)
+    build = sub.add_parser("build-image")
+    build.add_argument("--repo", required=True, help="Docker Hub repository, e.g. someone/assetpipe-gpu")
+    build.add_argument("--push", action="store_true", help="push after building (needs `docker login`)")
+    build.set_defaults(func=cmd_build_image)
     sub.add_parser("status").set_defaults(func=cmd_status)
     wait = sub.add_parser("wait")
     wait.add_argument("--timeout", type=float, default=3600)

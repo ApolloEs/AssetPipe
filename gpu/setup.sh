@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Install TRELLIS.2 and FLUX.2 [klein] on a fresh GPU host, then download the weights.
+# Install TRELLIS.2 and FLUX.2 [klein], and download the weights.
 #
-#   bash /root/gpu/setup.sh            (gpu/rent.py runs it in tmux; log: /root/setup.log)
+#   bash setup.sh all        a fresh GPU host: install, then weights (the default)
+#   bash setup.sh build      install only; gpu/Dockerfile runs this, with no GPU
+#   bash setup.sh weights    weights only; a host started from the image runs this
 #
-# For the image pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel (Python 3.11, nvcc).
-# Every version is pinned; the lessons of the spike (decision 0002) are built in:
-# transformers below 5, Eigen retried with a mirror fallback, o-voxel without
-# deps, the MIT background remover. A Docker image will be built from this
-# script, so a rental then skips it.
+# gpu/rent.py runs it in tmux (log: /root/setup.log). For the image
+# pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel (Python 3.11, nvcc). Every version
+# is pinned; the lessons of the spike (decision 0002) are built in: transformers
+# below 5, Eigen retried with a mirror fallback, o-voxel without deps, the MIT
+# background remover.
 set -euo pipefail
 
 TRELLIS_REPO=https://github.com/microsoft/TRELLIS.2.git
@@ -24,9 +26,13 @@ EIGEN_MIRROR=https://github.com/eigen-mirror/eigen.git
 WORK=/root
 EXT=/tmp/extensions
 export CUDA_HOME=/usr/local/cuda
-# Compile only for this card: much faster, and the image built later sets its own list
-export TORCH_CUDA_ARCH_LIST=$(python -c "import torch; m, n = torch.cuda.get_device_capability(); print(f'{m}.{n}')")
-export MAX_JOBS=$(( $(nproc) < 24 ? $(nproc) : 24 ))
+PHASE=${1:-all}
+# On a GPU host, compile only for its card. The image build has no GPU and sets
+# the list itself (gpu/Dockerfile), as it may set MAX_JOBS for its memory.
+if [ -z "${TORCH_CUDA_ARCH_LIST:-}" ] && [ "$PHASE" != weights ]; then
+  export TORCH_CUDA_ARCH_LIST=$(python -c "import torch; m, n = torch.cuda.get_device_capability(); print(f'{m}.{n}')")
+fi
+export MAX_JOBS=${MAX_JOBS:-$(( $(nproc) < 24 ? $(nproc) : 24 ))}
 export PIP_ROOT_USER_ACTION=ignore
 
 step() {
@@ -104,7 +110,14 @@ flux() {
 
 check_imports() {
   cd "$WORK/TRELLIS.2"
-  python - <<'EOF'
+  # Without a GPU (the image build) the extensions cannot find the driver's
+  # libcuda.so.1; the CUDA toolkit's stub stands in for the import check only
+  local stubs=""
+  if ! command -v nvidia-smi >/dev/null 2>&1; then
+    stubs=$(mktemp -d)
+    ln -s "$CUDA_HOME/lib64/stubs/libcuda.so" "$stubs/libcuda.so.1"
+  fi
+  LD_LIBRARY_PATH="${stubs:+$stubs:}${LD_LIBRARY_PATH:-}" python - <<'EOF'
 import diffusers, flash_attn, nvdiffrast, cumesh, o_voxel, flex_gemm, torch, transformers
 from diffusers import Flux2KleinPipeline
 from trellis2.pipelines import Trellis2ImageTo3DPipeline
@@ -130,12 +143,20 @@ for repo in ("microsoft/TRELLIS.2-4B", "black-forest-labs/FLUX.2-klein-4B",
 EOF
 }
 
+build() {
+  step "system packages" system_packages
+  step "TRELLIS.2 code" trellis_code
+  step "python packages" python_packages
+  step "CUDA extensions" cuda_extensions
+  step "FLUX.2 (diffusers)" flux
+  step "import check" check_imports
+}
+
 t0=$(date +%s)
-step "system packages" system_packages
-step "TRELLIS.2 code" trellis_code
-step "python packages" python_packages
-step "CUDA extensions" cuda_extensions
-step "FLUX.2 (diffusers)" flux
-step "import check" check_imports
-step "weights" weights
-echo "=== SETUP_DONE in $(( $(date +%s) - t0 ))s"
+case "$PHASE" in
+  all) build; step "weights" weights ;;
+  build) build ;;
+  weights) step "weights" weights ;;
+  *) echo "usage: setup.sh [all|build|weights]" >&2; exit 2 ;;
+esac
+echo "=== SETUP_DONE ($PHASE) in $(( $(date +%s) - t0 ))s"
