@@ -16,8 +16,9 @@
 FROM pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel
 
 ARG TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9"
-# nvcc takes 1-2 GB per job: capped for a 16 GB Docker VM
-ARG MAX_JOBS=8
+# nvcc for three architectures takes 2-3 GB per job: 8 jobs ran a 16 GB Docker
+# VM out of memory while compiling CuMesh, and restarted it
+ARG MAX_JOBS=4
 ENV TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH_LIST} \
     MAX_JOBS=${MAX_JOBS} \
     PIP_ROOT_USER_ACTION=ignore \
