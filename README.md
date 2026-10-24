@@ -96,5 +96,10 @@ will be seen up close (`.env.example` lists the signs and the cost).
 ## Credits
 
 TRELLIS.2 (MIT), FLUX.2 [klein] 4B (Apache 2.0), BiRefNet (MIT), Built with
-DINOv3 (DINOv3 License), Blender (GPL), gltfpack (MIT), Khronos glTF-Validator
-(Apache 2.0), Kenney asset packs (CC0).
+DINOv3 (DINOv3 License), CuMesh and FlexGEMM (MIT), Blender (GPL), gltfpack
+(MIT), Khronos glTF-Validator (Apache 2.0), Kenney asset packs (CC0).
+
+nvdiffrast and nvdiffrec (NVIDIA Source Code License) are licensed for
+non-commercial research and evaluation only. TRELLIS.2's GLB export uses
+nvdiffrast, so the `trellis2` provider's output is labelled
+`LicenseRef-Evaluation-Only` until it is replaced (decision 0005).

@@ -8,7 +8,7 @@ It listens on the instance's own loopback only. The pipeline's worker reaches
 it through an SSH tunnel, so nothing is exposed and the SSH key is the only
 credential. Standard library HTTP, no framework: three endpoints.
 
-    GET  /health    {ready, busy, gpu, vram_free_gb, versions, detail}
+    GET  /health    {ready, busy, gpu, vram_free_gb, versions, noncommercial, detail}
     POST /concepts  {prompt, n, seed} -> {images: [{seed, png (base64)}], seconds, versions}
     POST /mesh      {image (base64 PNG), seed, target_triangles, pipeline_type}
                     -> GLB bytes, with X-GPU-Seconds and X-Versions headers
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import importlib.metadata
 import io
 import json
 import os
@@ -62,6 +63,29 @@ CONCEPT_TEMPLATE = (
     "{prompt}. A single object, the whole object in view and centred, "
     "three-quarter view, plain light grey background, soft even studio light, no text"
 )
+
+
+# Installed components whose licence forbids commercial use. While any is
+# present, the provider labels its output evaluation-only (decision 0005).
+# nvdiffrast does the UV rasterization in o_voxel's GLB export; nvdiffrec
+# (renderutils) is installed beside it for TRELLIS.2's renderers.
+NONCOMMERCIAL = {
+    "nvdiffrast": "NVIDIA Source Code License: non-commercial, research or evaluation only",
+    "nvdiffrec": "NVIDIA Source Code License: non-commercial, research or evaluation only",
+    "renderutils": "NVIDIA Source Code License: non-commercial, research or evaluation only",
+}
+
+
+def noncommercial_components(distributions=None) -> list[dict[str, str]]:
+    """Every installed package matching NONCOMMERCIAL, with its version and licence."""
+    found = []
+    for dist in importlib.metadata.distributions() if distributions is None else distributions:
+        name = (dist.metadata["Name"] or "").lower()
+        for marker, licence in NONCOMMERCIAL.items():
+            if marker in name:
+                found.append({"name": name, "version": dist.version, "licence": licence})
+                break
+    return sorted(found, key=lambda c: c["name"])
 
 
 class BadRequest(ValueError):
@@ -215,6 +239,7 @@ class State:
     models: Models | None = None
     detail = "loading models"
     workdir = Path("/tmp")
+    noncommercial: list[dict[str, str]] = []
 
 
 def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
@@ -224,11 +249,12 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 return self._json(404, {"error": "not found"})
             models = state.models
             if models is None:
-                return self._json(200, {"ready": False, "busy": False, "detail": state.detail})
+                return self._json(200, {"ready": False, "busy": False, "detail": state.detail,
+                                        "noncommercial": state.noncommercial})
             return self._json(200, {
                 "ready": True, "busy": models.busy, "gpu": models.gpu,
                 "vram_free_gb": models.vram_free_gb(), "versions": models.versions,
-                "detail": state.detail,
+                "noncommercial": state.noncommercial, "detail": state.detail,
             })
 
         def do_POST(self) -> None:
@@ -256,6 +282,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                         seconds = time.monotonic() - started
                         return self._json(200, {
                             "images": images, "seconds": round(seconds, 2), "versions": models.versions,
+                            "noncommercial": state.noncommercial,
                         })
                     glb = models.mesh(*request, workdir=state.workdir)
                     seconds = time.monotonic() - started
@@ -264,6 +291,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                     self.send_header("Content-Length", str(len(glb)))
                     self.send_header("X-GPU-Seconds", f"{seconds:.2f}")
                     self.send_header("X-Versions", json.dumps(models.versions))
+                    self.send_header("X-Noncommercial", json.dumps(state.noncommercial))
                     self.end_headers()
                     self.wfile.write(glb)
                 except Exception as exc:  # a failed generation is an answer, not a crash
@@ -297,6 +325,10 @@ def main() -> None:
 
     state = State()
     state.workdir = args.workdir
+    state.noncommercial = noncommercial_components()
+    if state.noncommercial:
+        print(f"non-commercial components installed: {[c['name'] for c in state.noncommercial]}; "
+              "output is evaluation-only", flush=True)
     args.workdir.mkdir(parents=True, exist_ok=True)
     # Serve /health at once, so the worker can see it loading instead of nothing
     server = ThreadingHTTPServer((args.host, args.port), make_handler(state))

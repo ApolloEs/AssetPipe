@@ -18,6 +18,7 @@ from assetpipe.providers.trellis2 import Trellis2Provider, version_string
 PNG = b"\x89PNG\r\n\x1a\n" + b"fake image"
 GLB = b"glTF" + b"\x02\x00\x00\x00" + b"fake mesh"
 VERSIONS = {"flux2-klein-4b": "aaa", "trellis2-4b": "bbb", "template": "1"}
+NVDIFFRAST = [{"name": "nvdiffrast", "version": "0.4.0", "licence": "NVIDIA Source Code License"}]
 
 
 class FakeGpu:
@@ -25,13 +26,15 @@ class FakeGpu:
 
     def __init__(self) -> None:
         self.mode = "ok"
+        self.noncommercial = NVDIFFRAST
         self.requests: list[dict] = []
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 self._reply(200, {"ready": fake.mode != "loading", "detail": "warming up",
-                                  "gpu": "RTX 3090", "vram_free_gb": 20.1, "versions": VERSIONS})
+                                  "gpu": "RTX 3090", "vram_free_gb": 20.1, "versions": VERSIONS,
+                                  "noncommercial": fake.noncommercial})
 
             def do_POST(self) -> None:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -45,8 +48,10 @@ class FakeGpu:
                 if self.path == "/concepts":
                     images = [{"seed": body["seed"] + i, "png": base64.b64encode(PNG).decode()}
                               for i in range(body["n"])]
-                    return self._reply(200, {"images": images, "seconds": 3.2, "versions": VERSIONS})
-                self._raw(200, GLB, {"X-GPU-Seconds": "41.5", "X-Versions": json.dumps(VERSIONS)})
+                    return self._reply(200, {"images": images, "seconds": 3.2, "versions": VERSIONS,
+                                             "noncommercial": fake.noncommercial})
+                self._raw(200, GLB, {"X-GPU-Seconds": "41.5", "X-Versions": json.dumps(VERSIONS),
+                                     "X-Noncommercial": json.dumps(fake.noncommercial)})
 
             def _reply(self, status: int, payload: dict) -> None:
                 self._raw(status, json.dumps(payload).encode(), {"Content-Type": "application/json"})
@@ -113,7 +118,24 @@ def test_health_and_capabilities(provider: Trellis2Provider, gpu: FakeGpu) -> No
     assert not provider.health().ok
     capabilities = provider.capabilities()
     assert capabilities.poly_target and capabilities.text_conditioning
-    assert capabilities.output_licence == "LicenseRef-Proprietary"
+
+
+def test_output_is_evaluation_only_while_the_stack_has_non_commercial_parts(
+    provider: Trellis2Provider, gpu: FakeGpu, tmp_path: Path
+) -> None:
+    """nvdiffrast is licensed for research and evaluation only (decision 0005)."""
+    assert provider.capabilities().output_licence == "LicenseRef-Evaluation-Only"
+    gpu.noncommercial = []  # the stack after the licence fix
+    provider.generate_concepts("a crate", 1, 0, tmp_path)  # every reply refreshes it
+    assert provider.capabilities().output_licence == "LicenseRef-Proprietary"
+    gpu.noncommercial = NVDIFFRAST
+    provider.generate_mesh(tmp_path / "concept-0.png", MeshParams(seed=0), tmp_path / "out")
+    assert provider.capabilities().output_licence == "LicenseRef-Evaluation-Only"
+
+
+def test_not_knowing_counts_as_non_commercial() -> None:
+    provider = Trellis2Provider("http://127.0.0.1:9", "512", "LicenseRef-Proprietary")
+    assert provider.capabilities().output_licence == "LicenseRef-Evaluation-Only"
 
 
 @pytest.mark.parametrize(

@@ -60,3 +60,18 @@ def test_bad_mesh_requests_are_refused(change: dict) -> None:
     body = {"image": PNG, "seed": 3, "target_triangles": 30000, "pipeline_type": "512", **change}
     with pytest.raises(server.BadRequest):
         server.parse_mesh(body)
+
+
+class FakeDist:
+    def __init__(self, name: str, version: str) -> None:
+        self.metadata = {"Name": name}
+        self.version = version
+
+
+def test_non_commercial_components_are_found_by_package_name() -> None:
+    installed = [FakeDist("torch", "2.6.0"), FakeDist("nvdiffrast", "0.4.0"),
+                 FakeDist("cumesh", "0.1"), FakeDist("nvdiffrec_render", "1.0")]
+    found = server.noncommercial_components(installed)
+    assert [c["name"] for c in found] == ["nvdiffrast", "nvdiffrec_render"]
+    assert all("non-commercial" in c["licence"] for c in found)
+    assert server.noncommercial_components([FakeDist("torch", "2.6.0")]) == []

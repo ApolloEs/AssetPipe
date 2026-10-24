@@ -13,6 +13,11 @@ workdir, and maps failures onto the provider errors the queue understands.
 
 The server runs one request at a time, so a request may wait for another job's;
 the timeouts allow for that.
+
+Licence: while the GPU stack contains a component licensed for non-commercial
+use only (nvdiffrast, in TRELLIS.2's GLB export), the server says so and the
+output is labelled LicenseRef-Evaluation-Only, whatever GENERATED_OUTPUT_LICENCE
+says (decision 0005). Not knowing counts as non-commercial.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from __future__ import annotations
 import base64
 import json
 import socket
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -41,6 +47,10 @@ MESH_TIMEOUT_SECONDS = 900  # a 1024 mesh takes ~4 min on a 3090, and may queue 
 HEALTH_TIMEOUT_SECONDS = 10
 # TRELLIS.2 writes glTF's convention: +Y up (measured in the spike, decision 0002)
 UP_AXIS = "+Y"
+EVALUATION_ONLY = "LicenseRef-Evaluation-Only"
+# capabilities() asks the server at most this often while it does not know
+LICENCE_RECHECK_SECONDS = 60
+LICENCE_TIMEOUT_SECONDS = 3
 
 
 class Trellis2Provider:
@@ -51,6 +61,9 @@ class Trellis2Provider:
         self.pipeline_type = pipeline_type
         self.output_licence = output_licence
         self._versions: dict[str, str] | None = None
+        # The server's list of non-commercial components; None until it has said
+        self._noncommercial: list | None = None
+        self._licence_asked_at = float("-inf")
 
     # Provider interface --------------------------------------------------------------
 
@@ -69,6 +82,7 @@ class Trellis2Provider:
         try:
             images = reply["images"]
             self._versions = reply["versions"]
+            self._remember_licence(reply)
         except (KeyError, TypeError):
             raise ProviderError("the GPU server's concept reply is missing images or versions") from None
         if len(images) != n:
@@ -98,6 +112,8 @@ class Trellis2Provider:
             gpu_seconds = float(headers.get("X-GPU-Seconds", "0"))
             if headers.get("X-Versions"):
                 self._versions = json.loads(headers["X-Versions"])
+            if headers.get("X-Noncommercial") is not None:
+                self._noncommercial = json.loads(headers["X-Noncommercial"])
         except ValueError:
             raise ProviderError("the GPU server's mesh reply has malformed headers") from None
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -112,8 +128,25 @@ class Trellis2Provider:
             poly_target=True,  # TRELLIS.2's exporter decimates to MeshParams.target_triangles
             multi_view_input=False,
             max_concepts=MAX_CONCEPTS,
-            output_licence=self.output_licence,
+            output_licence=self._licence(),
         )
+
+    def _licence(self) -> str:
+        """The configured licence only when the server has said its stack is
+        free of non-commercial components; evaluation-only otherwise."""
+        if self._noncommercial is None and time.monotonic() - self._licence_asked_at > LICENCE_RECHECK_SECONDS:
+            self._licence_asked_at = time.monotonic()
+            try:
+                self._remember_licence(self._get("/health", LICENCE_TIMEOUT_SECONDS))
+            except ProviderError:
+                pass
+        if self._noncommercial is None or self._noncommercial:
+            return EVALUATION_ONLY
+        return self.output_licence
+
+    def _remember_licence(self, reply: dict[str, Any]) -> None:
+        if isinstance(reply.get("noncommercial"), list):
+            self._noncommercial = reply["noncommercial"]
 
     def health(self) -> HealthStatus:
         try:
@@ -123,6 +156,7 @@ class Trellis2Provider:
         if not reply.get("ready"):
             return HealthStatus(False, f"GPU server is up but not ready: {reply.get('detail', 'loading')}")
         self._versions = reply.get("versions") or self._versions
+        self._remember_licence(reply)
         return HealthStatus(True, f"{reply.get('gpu', 'GPU')}, {reply.get('vram_free_gb', '?')} GB free")
 
     # HTTP --------------------------------------------------------------------------
