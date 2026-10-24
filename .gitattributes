@@ -5,3 +5,4 @@ src/assetpipe/web/static/vendor/** -text
 # Shell scripts run on Linux (the GPU host, the tunnel container): a CRLF
 # checkout would break them.
 *.sh text eol=lf
+gpu/Dockerfile text eol=lf
