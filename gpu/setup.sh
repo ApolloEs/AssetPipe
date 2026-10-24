@@ -155,13 +155,24 @@ EOF
 
 weights() {
   python - <<'EOF'
+import time
+
 from huggingface_hub import snapshot_download
 # TRELLIS.2 also needs one decoder from TRELLIS-image-large; its loader fetches
 # just that file, where a snapshot here would download the whole older model
 for repo in ("microsoft/TRELLIS.2-4B", "black-forest-labs/FLUX.2-klein-4B",
              "facebook/dinov3-vitl16-pretrain-lvd1689m", "ZhengPeng7/BiRefNet"):
-    path = snapshot_download(repo)
-    print("weights", repo, path.rsplit("/", 1)[-1][:12])
+    # Hugging Face resets a connection now and then; a retry keeps what was downloaded
+    for attempt in range(1, 6):
+        try:
+            path = snapshot_download(repo)
+            break
+        except OSError as error:  # network and HTTP errors
+            if attempt == 5:
+                raise
+            print(f"--- {repo}: {type(error).__name__}, retrying ({attempt} of 4)", flush=True)
+            time.sleep(10 * attempt)
+    print("weights", repo, path.rsplit("/", 1)[-1][:12], flush=True)
 EOF
 }
 

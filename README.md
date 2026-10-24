@@ -83,8 +83,9 @@ through an SSH tunnel, so nothing is exposed.
    (`uv tool install vastai --with pip-system-certs`, `vastai set api-key …`).
 2. `uv run python gpu/rent.py offers`: the cheapest suitable machines (free).
 3. `uv run python gpu/rent.py up --offer ID [ID …]`: billing starts. With
-   `GPU_IMAGE` set (the prebuilt image, below) the server is up in about 5–10
-   minutes; otherwise the full setup takes 12–25. `uv run python gpu/rent.py wait`
+   `GPU_IMAGE` set (the prebuilt image, below) the server is up about 11–13
+   minutes after `up` starts, mostly weights and model loading; otherwise the
+   full setup takes 12–25. `uv run python gpu/rent.py wait`
    follows it.
 4. `docker compose --profile gpu up -d`, with `GPU_URL=http://gpu-tunnel:8100` in
    `.env`: the New job form now offers `trellis2`.

@@ -45,7 +45,7 @@ need about 13 GB and over 15 GB.
     materials are made available.
 - **Setup is a pinned script for now** (`gpu/setup.sh`, about 20–25 minutes per
   rental). A Docker image built from it comes next, so a rental starts in
-  minutes.
+  minutes. Since 24 Oct that image exists (below).
 - **Renting is explicit** (`gpu/rent.py up` and `down`):
   - The Hugging Face token is checked before any money is spent.
   - An instance that starts queued is destroyed at once, since it bills for disk
@@ -89,3 +89,51 @@ What the run fixed along the way (in `gpu/`):
   `setup.sh` fails at `set -o pipefail`.
 - NVIDIA's CMP mining cards are left out of the offers.
 - Hugging Face answers its access check with an empty body: only the status counts.
+
+## The prebuilt image (24 Oct, A10, $0.24 in all)
+
+`apolloes/assetpipe-gpu` on Docker Hub, public: `gpu/setup.sh install` frozen into
+an image for the A100, the 3090 and A-series, and the 4090, L4 and L40 (compute
+8.0, 8.6, 8.9). No weights and no secrets; nvdiffrast's and nvdiffrec's licences
+in `/licenses` (decision 0005). 24.5 GB, 3.7 GB of it on top of the PyTorch base.
+
+One new prompt, "a ceramic teapot with a bamboo handle", from submit to DONE on
+an A10 in the Netherlands ($0.28/h), every task on its first attempt:
+
+| Step | Time |
+|---|---|
+| Create to running (image pulled, host had none of it) | 2 min 14 s |
+| Weights (about 30 GB) | about 5 min, plus 1.5 lost to a reset connection |
+| Models loaded and warmed up | 3 min 49 s |
+| **Boot, create to ready** | **13 min (about 11 without the reset), against 12–25 from scratch** |
+| Concepts (FLUX.2, 4 images) | 67 s |
+| Mesh (TRELLIS.2, 512) | 65.6 GPU-s, 28,468 triangles |
+| Normalize to catalog | 40 s, 19,382 triangles |
+
+- **Labelled evaluation-only.** The server reported nvdiffrast and nvdiffrec, and
+  the asset carries `LicenseRef-Evaluation-Only`; F1 passes with it.
+- **Contract:** warnings only, C5 (86 open edges) and C6 (17 pieces), as on the
+  3090. E5: 42% of the texture used.
+- **The A10 kept pace with the 3090** at 512: 67 s of concepts and 66 GPU-s for
+  the mesh, against 70 s and 67 GPU-s.
+- **Boot is now mostly weights and model loading.** Shortening it further would
+  mean keeping the weights on the host (a vast.ai volume) or in a private image.
+
+What the image build taught (in `gpu/`):
+- **8 compile jobs ran Docker's 16 GB VM out of memory**, which restarted mid-build.
+  The image compiles with 4: about half an hour.
+- **FlexGEMM asks for the GPU as it is imported**: its autotune configs are picked
+  by the card's name and the platform, and its triton autotuners ask the driver
+  for a benchmarker. The image's import check, which runs without a GPU, gives it
+  stand-ins, and runs as its own layer, so a failing check costs seconds and not
+  the half hour of compiling.
+- **FlexGEMM and nvdiffrec were unpinned.** Both now name the commits the image
+  was built from.
+- **`docker push` re-uploads the 7 GB PyTorch base** at home upload speed, about
+  two hours here. `rent.py build-image --push` first copies the base into the
+  repository with `docker buildx imagetools create`, which Docker Hub does on its
+  side in seconds. The push then uploaded only our 3.7 GB layer, in 18 minutes.
+- **Hugging Face resets connections now and then.** The weights step retries,
+  keeping what it already downloaded.
+- Docker's disk needs about 40 GB for the build. On this machine it moved from C:
+  to R:.

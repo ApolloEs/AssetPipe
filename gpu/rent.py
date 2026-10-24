@@ -320,7 +320,7 @@ def cmd_up(args: argparse.Namespace) -> None:
     print(f"instance {record['id']} running ({record['gpu']}, ${record['dph_total']:.3f}/h), SSH {host}:{port}")
     prepare(host, port, hf_token(), "weights" if image else "all")
     print(f"{'weights' if image else 'setup'} and server started in tmux; `wait` follows them "
-          f"({'about 5-10 min' if image else 'about 12-25 min'})")
+          f"({'about 8-10 min' if image else 'about 12-25 min'})")
 
 
 def image_tag(repo: str) -> str:
@@ -339,6 +339,11 @@ def cmd_build_image(args: argparse.Namespace) -> None:
                     str(ROOT / "gpu")], check=True)
     print(f"built {tag}")
     if args.push:
+        # docker push uploads the 7 GB PyTorch base as if it were new. Copying it
+        # into the repository first happens on Docker Hub's side in seconds, so
+        # the push finds those layers there and uploads only ours
+        subprocess.run(["docker", "buildx", "imagetools", "create", "-t",
+                        f"{args.repo}:pytorch-base", BASE_IMAGE], check=True)
         subprocess.run(["docker", "push", tag], check=True)
         print(f"pushed {tag}; set GPU_IMAGE={tag} in .env")
 
