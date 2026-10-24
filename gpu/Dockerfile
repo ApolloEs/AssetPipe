@@ -26,13 +26,15 @@ ENV TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH_LIST} \
 
 # Build context is gpu/ only (rent.py build-image): nothing else of the repo is sent
 COPY setup.sh /opt/assetpipe/setup.sh
-RUN bash /opt/assetpipe/setup.sh build \
+RUN bash /opt/assetpipe/setup.sh install \
  && mkdir -p /licenses \
  && for p in nvdiffrast nvdiffrec; do \
       f=$(ls /tmp/extensions/$p/LICENSE* | head -n 1) && cp "$f" "/licenses/$p-$(basename "$f")"; \
     done \
  && ls /licenses \
  && rm -rf /tmp/extensions /root/.cache/pip
+# A layer of its own: a failing check reruns in seconds, not after the compile
+RUN bash /opt/assetpipe/setup.sh check
 
 LABEL org.opencontainers.image.title="assetpipe-gpu" \
       org.opencontainers.image.description="TRELLIS.2 and FLUX.2 [klein] inference environment for assetpipe (no weights)" \

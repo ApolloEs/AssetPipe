@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Install TRELLIS.2 and FLUX.2 [klein], and download the weights.
 #
-#   bash setup.sh all        a fresh GPU host: install, then weights (the default)
-#   bash setup.sh build      install only; gpu/Dockerfile runs this, with no GPU
+#   bash setup.sh all        a fresh GPU host: install, check, weights (the default)
+#   bash setup.sh install    install only; gpu/Dockerfile runs this, with no GPU,
+#   bash setup.sh check      and then this, the import check, in a layer of its own
 #   bash setup.sh weights    weights only; a host started from the image runs this
 #
 # gpu/rent.py runs it in tmux (log: /root/setup.log). For the image
@@ -29,7 +30,7 @@ export CUDA_HOME=/usr/local/cuda
 PHASE=${1:-all}
 # On a GPU host, compile only for its card. The image build has no GPU and sets
 # the list itself (gpu/Dockerfile), as it may set MAX_JOBS for its memory.
-if [ -z "${TORCH_CUDA_ARCH_LIST:-}" ] && [ "$PHASE" != weights ]; then
+if [ -z "${TORCH_CUDA_ARCH_LIST:-}" ] && { [ "$PHASE" = all ] || [ "$PHASE" = install ]; }; then
   export TORCH_CUDA_ARCH_LIST=$(python -c "import torch; m, n = torch.cuda.get_device_capability(); print(f'{m}.{n}')")
 fi
 export MAX_JOBS=${MAX_JOBS:-$(( $(nproc) < 24 ? $(nproc) : 24 ))}
@@ -100,6 +101,10 @@ cuda_extensions() {
   # build CuMesh a second time (and hit gitlab.com again)
   rm -rf "$EXT/o-voxel" && cp -r "$WORK/TRELLIS.2/o-voxel" "$EXT/o-voxel"
   pip install -q "$EXT/o-voxel" --no-build-isolation --no-deps
+  # What actually got built, for pinning the Docker image exactly
+  for repo in "$WORK/TRELLIS.2" "$EXT/CuMesh" "$EXT/FlexGEMM" "$EXT/nvdiffrec" "$EXT/nvdiffrast"; do
+    echo "commit $(basename "$repo") $(git -C "$repo" rev-parse --short=12 HEAD)"
+  done
 }
 
 flux() {
@@ -117,7 +122,20 @@ check_imports() {
     stubs=$(mktemp -d)
     ln -s "$CUDA_HOME/lib64/stubs/libcuda.so" "$stubs/libcuda.so.1"
   fi
-  LD_LIBRARY_PATH="${stubs:+$stubs:}${LD_LIBRARY_PATH:-}" python - <<'EOF'
+  NO_GPU=${stubs:+1} LD_LIBRARY_PATH="${stubs:+$stubs:}${LD_LIBRARY_PATH:-}" python - <<'EOF'
+import os
+if os.environ.get("NO_GPU"):
+    # FlexGEMM's triton autotuners ask the driver for a benchmarker as they are
+    # defined, at import; with no GPU there is no driver, so one stands in
+    from triton.runtime.driver import driver
+
+    class NoGpu:
+        def get_benchmarker(self):
+            def refuse(*args, **kwargs):
+                raise RuntimeError("no GPU: this is the import check")
+            return refuse
+
+    driver.set_active(NoGpu())
 import diffusers, flash_attn, nvdiffrast, cumesh, o_voxel, flex_gemm, torch, transformers
 from diffusers import Flux2KleinPipeline
 from trellis2.pipelines import Trellis2ImageTo3DPipeline
@@ -125,10 +143,6 @@ assert transformers.__version__.startswith("4."), transformers.__version__
 print("IMPORTS OK", "torch", torch.__version__, "transformers", transformers.__version__,
       "diffusers", diffusers.__version__, "flash-attn", flash_attn.__version__)
 EOF
-  # What actually got built, for pinning the Docker image exactly
-  for repo in "$WORK/TRELLIS.2" "$EXT/CuMesh" "$EXT/FlexGEMM" "$EXT/nvdiffrec" "$EXT/nvdiffrast"; do
-    echo "commit $(basename "$repo") $(git -C "$repo" rev-parse --short=12 HEAD)"
-  done
 }
 
 weights() {
@@ -143,20 +157,20 @@ for repo in ("microsoft/TRELLIS.2-4B", "black-forest-labs/FLUX.2-klein-4B",
 EOF
 }
 
-build() {
+install_all() {
   step "system packages" system_packages
   step "TRELLIS.2 code" trellis_code
   step "python packages" python_packages
   step "CUDA extensions" cuda_extensions
   step "FLUX.2 (diffusers)" flux
-  step "import check" check_imports
 }
 
 t0=$(date +%s)
 case "$PHASE" in
-  all) build; step "weights" weights ;;
-  build) build ;;
+  all) install_all; step "import check" check_imports; step "weights" weights ;;
+  install) install_all ;;
+  check) step "import check" check_imports ;;
   weights) step "weights" weights ;;
-  *) echo "usage: setup.sh [all|build|weights]" >&2; exit 2 ;;
+  *) echo "usage: setup.sh [all|install|check|weights]" >&2; exit 2 ;;
 esac
 echo "=== SETUP_DONE ($PHASE) in $(( $(date +%s) - t0 ))s"
