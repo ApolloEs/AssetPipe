@@ -125,8 +125,11 @@ check_imports() {
   NO_GPU=${stubs:+1} LD_LIBRARY_PATH="${stubs:+$stubs:}${LD_LIBRARY_PATH:-}" python - <<'EOF'
 import os
 if os.environ.get("NO_GPU"):
-    # FlexGEMM's triton autotuners ask the driver for a benchmarker as they are
-    # defined, at import; with no GPU there is no driver, so one stands in
+    # FlexGEMM asks for the GPU as it is imported: its kernels' autotune configs
+    # are picked by the card's name and the platform, and its triton autotuners
+    # ask the driver for a benchmarker. With no GPU, stand-ins answer: CUDA, no
+    # card name (so its CUDA defaults), and a driver that cannot benchmark
+    import torch
     from triton.runtime.driver import driver
 
     class NoGpu:
@@ -135,6 +138,8 @@ if os.environ.get("NO_GPU"):
                 raise RuntimeError("no GPU: this is the import check")
             return refuse
 
+    torch.cuda.is_available = lambda: True
+    torch.cuda.get_device_name = lambda device=None: "no GPU"
     driver.set_active(NoGpu())
 import diffusers, flash_attn, nvdiffrast, cumesh, o_voxel, flex_gemm, torch, transformers
 from diffusers import Flux2KleinPipeline
