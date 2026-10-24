@@ -16,6 +16,8 @@ set -euo pipefail
 TRELLIS_REPO=https://github.com/microsoft/TRELLIS.2.git
 TRELLIS_COMMIT=75fbf01  # the spike's checkout
 CUMESH_COMMIT=12289e1062f0603f2f0d0771b02e1395d247f26f  # what the spike built
+FLEXGEMM_COMMIT=6dd94a859c26ee8246888502eada3dd8ad85532e  # what the first image built
+NVDIFFREC_COMMIT=b296927cc7fd01c2ac1087c8065c4d7248f72da4  # its renderutils branch, likewise
 TRANSFORMERS=transformers==4.57.6  # 5.x moved DINOv3's layers and loads BiRefNet in half precision
 FLASH_ATTN=flash-attn==2.7.3  # a prebuilt wheel exists for torch 2.6 / cu12
 # The newest diffusers with Flux2KleinPipeline that still works with transformers 4.x:
@@ -92,10 +94,11 @@ cuda_extensions() {
   [ -d "$EXT/nvdiffrast" ] || retry 3 git clone -q -b v0.4.0 https://github.com/NVlabs/nvdiffrast.git "$EXT/nvdiffrast"
   pip install -q "$EXT/nvdiffrast" --no-build-isolation
   [ -d "$EXT/nvdiffrec" ] || retry 3 git clone -q -b renderutils https://github.com/JeffreyXiang/nvdiffrec.git "$EXT/nvdiffrec"
+  git -C "$EXT/nvdiffrec" checkout -q "$NVDIFFREC_COMMIT"
   pip install -q "$EXT/nvdiffrec" --no-build-isolation
   clone_with_submodules https://github.com/JeffreyXiang/CuMesh.git "$EXT/CuMesh" "$CUMESH_COMMIT"
   pip install -q "$EXT/CuMesh" --no-build-isolation
-  clone_with_submodules https://github.com/JeffreyXiang/FlexGEMM.git "$EXT/FlexGEMM"
+  clone_with_submodules https://github.com/JeffreyXiang/FlexGEMM.git "$EXT/FlexGEMM" "$FLEXGEMM_COMMIT"
   pip install -q "$EXT/FlexGEMM" --no-build-isolation
   # o-voxel lists CuMesh as a git dependency; installing it would clone and
   # build CuMesh a second time (and hit gitlab.com again)

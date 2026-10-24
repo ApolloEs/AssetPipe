@@ -94,7 +94,11 @@ through an SSH tunnel, so nothing is exposed.
 The prebuilt image: `uv run python gpu/rent.py build-image --repo <you>/assetpipe-gpu
 --push` (after `docker login`) builds `gpu/Dockerfile` here, no GPU needed, tags it
 with the commit and pushes it; then set `GPU_IMAGE` in `.env`. It holds no weights
-and no secrets.
+and no secrets. The published one is `apolloes/assetpipe-gpu`. A build compiles for
+about half an hour with 4 jobs, the most a 16 GB Docker VM survives, and makes a
+24.5 GB image, 3.7 GB of it on top of the PyTorch base. Docker's disk needs that
+much room, so keep it on a drive with space (Docker Desktop: Resources, Advanced,
+Disk image location).
 
 `TRELLIS_PIPELINE_TYPE` picks TRELLIS.2's resolution: `512` by default, and
 `1024_cascade` when thin parts go missing, fine detail looks lumpy, or an asset
