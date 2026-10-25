@@ -15,9 +15,10 @@ The server runs one request at a time, so a request may wait for another job's;
 the timeouts allow for that.
 
 Licence: while the GPU stack contains a component licensed for non-commercial
-use only (nvdiffrast, in TRELLIS.2's GLB export), the server says so and the
-output is labelled LicenseRef-Evaluation-Only, whatever GENERATED_OUTPUT_LICENCE
-says (decision 0005). Not knowing counts as non-commercial.
+use only (nvdiffrast, in images from before decision 0006), the server says so
+and the output is labelled LicenseRef-Evaluation-Only, whatever
+GENERATED_OUTPUT_LICENCE says (decision 0005). Not knowing counts as
+non-commercial.
 """
 
 from __future__ import annotations
