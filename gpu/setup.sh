@@ -11,13 +11,16 @@
 # is pinned; the lessons of the spike (decision 0002) are built in: transformers
 # below 5, Eigen retried with a mirror fallback, o-voxel without deps, the MIT
 # background remover.
+#
+# No nvdiffrast or nvdiffrec: their licence allows evaluation only. o-voxel's
+# GLB export used nvdiffrast for its UV rasterization; uvraster.py, beside this
+# script, takes its place by a one-line patch (decision 0006).
 set -euo pipefail
 
 TRELLIS_REPO=https://github.com/microsoft/TRELLIS.2.git
 TRELLIS_COMMIT=75fbf01  # the spike's checkout
 CUMESH_COMMIT=12289e1062f0603f2f0d0771b02e1395d247f26f  # what the spike built
 FLEXGEMM_COMMIT=6dd94a859c26ee8246888502eada3dd8ad85532e  # what the first image built
-NVDIFFREC_COMMIT=b296927cc7fd01c2ac1087c8065c4d7248f72da4  # its renderutils branch, likewise
 TRANSFORMERS=transformers==4.57.6  # 5.x moved DINOv3's layers and loads BiRefNet in half precision
 FLASH_ATTN=flash-attn==2.7.3  # a prebuilt wheel exists for torch 2.6 / cu12
 # The newest diffusers with Flux2KleinPipeline that still works with transformers 4.x:
@@ -28,6 +31,7 @@ EIGEN_MIRROR=https://github.com/eigen-mirror/eigen.git
 
 WORK=/root
 EXT=/tmp/extensions
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)  # uvraster.py and its patch
 export CUDA_HOME=/usr/local/cuda
 PHASE=${1:-all}
 # On a GPU host, compile only for its card. The image build has no GPU and sets
@@ -91,11 +95,6 @@ python_packages() {
 cuda_extensions() {
   pip install -q "$FLASH_ATTN"
   mkdir -p "$EXT"
-  [ -d "$EXT/nvdiffrast" ] || retry 3 git clone -q -b v0.4.0 https://github.com/NVlabs/nvdiffrast.git "$EXT/nvdiffrast"
-  pip install -q "$EXT/nvdiffrast" --no-build-isolation
-  [ -d "$EXT/nvdiffrec" ] || retry 3 git clone -q -b renderutils https://github.com/JeffreyXiang/nvdiffrec.git "$EXT/nvdiffrec"
-  git -C "$EXT/nvdiffrec" checkout -q "$NVDIFFREC_COMMIT"
-  pip install -q "$EXT/nvdiffrec" --no-build-isolation
   clone_with_submodules https://github.com/JeffreyXiang/CuMesh.git "$EXT/CuMesh" "$CUMESH_COMMIT"
   pip install -q "$EXT/CuMesh" --no-build-isolation
   clone_with_submodules https://github.com/JeffreyXiang/FlexGEMM.git "$EXT/FlexGEMM" "$FLEXGEMM_COMMIT"
@@ -103,9 +102,13 @@ cuda_extensions() {
   # o-voxel lists CuMesh as a git dependency; installing it would clone and
   # build CuMesh a second time (and hit gitlab.com again)
   rm -rf "$EXT/o-voxel" && cp -r "$WORK/TRELLIS.2/o-voxel" "$EXT/o-voxel"
+  # Its GLB export rasterizes UVs with uvraster.py instead of nvdiffrast. The
+  # patch fails, and stops setup, if the pinned source ever differs
+  cp "$HERE/uvraster.py" "$EXT/o-voxel/o_voxel/uvraster.py"
+  patch -d "$EXT/o-voxel" -p1 --forward --batch < "$HERE/o-voxel-uvraster.patch"
   pip install -q "$EXT/o-voxel" --no-build-isolation --no-deps
   # What actually got built, for pinning the Docker image exactly
-  for repo in "$WORK/TRELLIS.2" "$EXT/CuMesh" "$EXT/FlexGEMM" "$EXT/nvdiffrec" "$EXT/nvdiffrast"; do
+  for repo in "$WORK/TRELLIS.2" "$EXT/CuMesh" "$EXT/FlexGEMM"; do
     echo "commit $(basename "$repo") $(git -C "$repo" rev-parse --short=12 HEAD)"
   done
 }
@@ -144,10 +147,18 @@ if os.environ.get("NO_GPU"):
     torch.cuda.is_available = lambda: True
     torch.cuda.get_device_name = lambda device=None: "no GPU"
     driver.set_active(NoGpu())
-import diffusers, flash_attn, nvdiffrast, cumesh, o_voxel, flex_gemm, torch, transformers
+import importlib.metadata
+import diffusers, flash_attn, cumesh, o_voxel, flex_gemm, torch, transformers
 from diffusers import Flux2KleinPipeline
+from o_voxel import postprocess, uvraster
 from trellis2.pipelines import Trellis2ImageTo3DPipeline
 assert transformers.__version__.startswith("4."), transformers.__version__
+assert postprocess.dr is uvraster, "o-voxel's GLB export is not patched"
+# The markers of server.py's NONCOMMERCIAL: none may be installed, or the
+# output would be evaluation-only again
+banned = [d.metadata["Name"] for d in importlib.metadata.distributions()
+          if any(m in (d.metadata["Name"] or "").lower() for m in ("nvdiffrast", "nvdiffrec", "renderutils"))]
+assert not banned, f"non-commercial components installed: {banned}"
 print("IMPORTS OK", "torch", torch.__version__, "transformers", transformers.__version__,
       "diffusers", diffusers.__version__, "flash-attn", flash_attn.__version__)
 EOF

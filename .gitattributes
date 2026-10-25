@@ -6,3 +6,5 @@ src/assetpipe/web/static/vendor/** -text
 # checkout would break them.
 *.sh text eol=lf
 gpu/Dockerfile text eol=lf
+# A patch is applied to LF sources: CRLF lines would not match them
+*.patch text eol=lf

@@ -1,0 +1,11 @@
+--- a/o_voxel/postprocess.py
++++ b/o_voxel/postprocess.py
+@@ -7,7 +7,7 @@
+ import trimesh
+ import trimesh.visual
+ from flex_gemm.ops.grid_sample import grid_sample_3d
+-import nvdiffrast.torch as dr
++from . import uvraster as dr  # in place of nvdiffrast (assetpipe, decision 0006)
+ import cumesh
+
+

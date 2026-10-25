@@ -10,9 +10,9 @@
 # No model weights and no secrets. DINOv3's weights are gated and are not ours
 # to redistribute; all of them download at boot (setup.sh weights).
 #
-# Contains nvdiffrast and nvdiffrec, under the NVIDIA Source Code License: for
-# non-commercial research or evaluation only. Their licence texts are in
-# /licenses, as their redistribution terms require (decision 0005).
+# No nvdiffrast or nvdiffrec (non-commercial licences): o-voxel's UV
+# rasterization is uvraster.py, patched in by setup.sh, and the import check
+# fails the build if either is installed (decision 0006).
 FROM pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel
 
 ARG TORCH_CUDA_ARCH_LIST="8.0;8.6;8.9"
@@ -25,17 +25,12 @@ ENV TORCH_CUDA_ARCH_LIST=${TORCH_CUDA_ARCH_LIST} \
     PYTHONPATH=/root/TRELLIS.2
 
 # Build context is gpu/ only (rent.py build-image): nothing else of the repo is sent
-COPY setup.sh /opt/assetpipe/setup.sh
+COPY setup.sh uvraster.py o-voxel-uvraster.patch /opt/assetpipe/
 RUN bash /opt/assetpipe/setup.sh install \
- && mkdir -p /licenses \
- && for p in nvdiffrast nvdiffrec; do \
-      f=$(ls /tmp/extensions/$p/LICENSE* | head -n 1) && cp "$f" "/licenses/$p-$(basename "$f")"; \
-    done \
- && ls /licenses \
  && rm -rf /tmp/extensions /root/.cache/pip
 # A layer of its own: a failing check reruns in seconds, not after the compile
 RUN bash /opt/assetpipe/setup.sh check
 
 LABEL org.opencontainers.image.title="assetpipe-gpu" \
       org.opencontainers.image.description="TRELLIS.2 and FLUX.2 [klein] inference environment for assetpipe (no weights)" \
-      org.opencontainers.image.licenses="NOASSERTION; nvdiffrast and nvdiffrec: NVIDIA Source Code License (non-commercial), see /licenses"
+      org.opencontainers.image.licenses="NOASSERTION"
