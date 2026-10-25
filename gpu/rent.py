@@ -177,8 +177,9 @@ def ssh_addresses(instance: dict) -> list[tuple[str, int]]:
     return addresses
 
 
-def reachable(addresses: list[tuple[str, int]], tries: int = 6, pause: float = 10.0) -> tuple[str, int]:
-    """The first address that answers SSH; sshd can take a moment after `running`."""
+def reachable(addresses: list[tuple[str, int]], tries: int = 30, pause: float = 10.0) -> tuple[str, int]:
+    """The first address that answers SSH. A host can report `running` while it
+    still unpacks the image, and sshd answer minutes later (twice on 25 Oct)."""
     for _ in range(tries):
         for host, port in addresses:
             if run(ssh_command(host, port, "true"), check=False).returncode == 0:
@@ -314,11 +315,14 @@ def cmd_up(args: argparse.Namespace) -> None:
             print(exc, flush=True)
     else:
         raise SystemExit("none of the offers could start; list them again with `offers`")
-    host, port = reachable(ssh_addresses(instance))
     record = {
-        "id": instance["id"], "host": host, "port": port, "gpu": instance.get("gpu_name"),
+        "id": instance["id"], "host": None, "port": None, "gpu": instance.get("gpu_name"),
         "dph_total": instance.get("dph_total"), "started": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
+    # On record before anything else can fail, so `down` can always destroy it
+    INSTANCE_FILE.write_text(json.dumps(record, indent=2), encoding="utf-8")
+    host, port = reachable(ssh_addresses(instance))
+    record.update(host=host, port=port)
     INSTANCE_FILE.write_text(json.dumps(record, indent=2), encoding="utf-8")
     shutil.copyfile(SSH_KEY, STATE / "ssh_key")  # for the gpu-tunnel container
     print(f"instance {record['id']} running ({record['gpu']}, ${record['dph_total']:.3f}/h), SSH {host}:{port}")

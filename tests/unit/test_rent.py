@@ -126,6 +126,23 @@ def test_the_prebuilt_image_only_downloads_weights() -> None:
     assert "server.py" in rent.start_command("weights")
 
 
+def test_an_instance_ssh_never_reaches_is_still_on_record_for_down(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(rent, "STATE", tmp_path)
+    monkeypatch.setattr(rent, "INSTANCE_FILE", tmp_path / "instance.json")
+    monkeypatch.setattr(rent, "env_value", lambda name: "someone/assetpipe-gpu:abc")
+    monkeypatch.setattr(rent, "hf_token", lambda: "hf_x")
+    monkeypatch.setattr(rent, "check_token", lambda token: "someone")
+    monkeypatch.setattr(rent, "create", lambda runner, offer, image: {"id": 58, "gpu_name": "L4", "dph_total": 0.39})
+
+    def unreachable(addresses):
+        raise SystemExit("could not reach the instance over SSH")
+
+    monkeypatch.setattr(rent, "reachable", unreachable)
+    with pytest.raises(SystemExit, match="could not reach"):
+        rent.cmd_up(rent.argparse.Namespace(offer=[1], from_scratch=False))
+    assert rent.load_instance()["id"] == 58
+
+
 def test_prepare_uploads_the_rasterizer_and_its_patch_with_lf_endings(tmp_path, monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(rent, "run", lambda cmd, **kwargs: calls.append(list(cmd)))
