@@ -55,6 +55,10 @@ ARCH_RANGE = (800, 900)
 # support; vast.ai lists them among 24 GB Ampere cards
 EXCLUDED_PREFIXES = ("CMP",)
 
+# What prepare() copies to /root/gpu on the host: setup.sh installs o-voxel with
+# the rasterizer and its patch; compare_uvraster.py checks it against nvdiffrast
+UPLOADS = ("setup.sh", "server.py", "uvraster.py", "o-voxel-uvraster.patch", "compare_uvraster.py")
+
 Runner = Callable[[Sequence[str]], subprocess.CompletedProcess]
 CRLF, LF = bytes([13, 10]), bytes([10])
 
@@ -249,20 +253,20 @@ def start_command(phase: str) -> str:
 def prepare(host: str, port: int, token: str, phase: str = "all") -> None:
     """Copy the token and gpu/ up, then start setup and the server in tmux.
 
-    server.py and setup.sh are uploaded even onto the prebuilt image: they
-    change more often than the environment does."""
+    UPLOADS go up even onto the prebuilt image: they change more often than
+    the environment does."""
     run(ssh_command(host, port, "mkdir -p /root/gpu /root/.cache/huggingface"))
     run(ssh_command(host, port, "umask 077; cat > /root/.cache/huggingface/token"), input=token.encode())
     # Uploaded with LF line endings whatever the checkout has: bash on the host
     # reads a CRLF script's `set -o pipefail` as an unknown option
     upload = STATE / "upload"
     upload.mkdir(parents=True, exist_ok=True)
-    for name in ("setup.sh", "server.py"):
+    for name in UPLOADS:
         (upload / name).write_bytes((ROOT / "gpu" / name).read_bytes().replace(CRLF, LF))
     run([
         "scp", "-i", str(SSH_KEY), "-P", str(port), "-o", "StrictHostKeyChecking=accept-new",
         "-o", f"UserKnownHostsFile={STATE / 'known_hosts'}", "-o", "LogLevel=ERROR",
-        str(upload / "setup.sh"), str(upload / "server.py"), f"root@{host}:/root/gpu/",
+        *(str(upload / name) for name in UPLOADS), f"root@{host}:/root/gpu/",
     ])
     run(ssh_command(host, port, start_command(phase)))
 

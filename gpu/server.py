@@ -67,8 +67,9 @@ CONCEPT_TEMPLATE = (
 
 # Installed components whose licence forbids commercial use. While any is
 # present, the provider labels its output evaluation-only (decision 0005).
-# nvdiffrast does the UV rasterization in o_voxel's GLB export; nvdiffrec
-# (renderutils) is installed beside it for TRELLIS.2's renderers.
+# nvdiffrast did the UV rasterization in o_voxel's GLB export, and nvdiffrec
+# (renderutils) came with it for TRELLIS.2's renderers. The image has neither
+# since gpu/uvraster.py took that over (decision 0006); this stays as the guard.
 NONCOMMERCIAL = {
     "nvdiffrast": "NVIDIA Source Code License: non-commercial, research or evaluation only",
     "nvdiffrec": "NVIDIA Source Code License: non-commercial, research or evaluation only",
@@ -191,29 +192,36 @@ class Models:
         return images
 
     def mesh(self, png: bytes, seed: int, target: int, pipeline_type: str, workdir: Path) -> bytes:
-        import o_voxel
+        try:
+            return self.export(self.generate(png, seed, pipeline_type), target, workdir)
+        finally:
+            self.torch.cuda.empty_cache()
+
+    def generate(self, png: bytes, seed: int, pipeline_type: str):
+        """TRELLIS.2's raw mesh with its voxel attributes, simplified for export."""
         from PIL import Image
 
-        torch = self.torch
-        try:
-            meshes = self.trellis.run(Image.open(io.BytesIO(png)), seed=seed, pipeline_type=pipeline_type)
-            mesh = meshes[0]
-            mesh.simplify(PRE_EXPORT_FACES)
-            glb = o_voxel.postprocess.to_glb(
-                vertices=mesh.vertices, faces=mesh.faces,
-                attr_volume=mesh.attrs, coords=mesh.coords,
-                attr_layout=mesh.layout, voxel_size=mesh.voxel_size,
-                aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
-                decimation_target=target, texture_size=TEXTURE_SIZE,
-                remesh=True, remesh_band=1, remesh_project=0, verbose=False,
-            )
-            path = workdir / f"mesh-{time.monotonic_ns()}.glb"
-            glb.export(str(path))  # plain PNG textures: the contract reads them
-            data = path.read_bytes()
-            path.unlink()
-            return data
-        finally:
-            torch.cuda.empty_cache()
+        mesh = self.trellis.run(Image.open(io.BytesIO(png)), seed=seed, pipeline_type=pipeline_type)[0]
+        mesh.simplify(PRE_EXPORT_FACES)
+        return mesh
+
+    def export(self, mesh, target: int, workdir: Path) -> bytes:
+        """Remesh, unwrap and bake to a GLB (o_voxel.postprocess.to_glb)."""
+        import o_voxel
+
+        glb = o_voxel.postprocess.to_glb(
+            vertices=mesh.vertices, faces=mesh.faces,
+            attr_volume=mesh.attrs, coords=mesh.coords,
+            attr_layout=mesh.layout, voxel_size=mesh.voxel_size,
+            aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
+            decimation_target=target, texture_size=TEXTURE_SIZE,
+            remesh=True, remesh_band=1, remesh_project=0, verbose=False,
+        )
+        path = workdir / f"mesh-{time.monotonic_ns()}.glb"
+        glb.export(str(path))  # plain PNG textures: the contract reads them
+        data = path.read_bytes()
+        path.unlink()
+        return data
 
     def vram_free_gb(self) -> float:
         free, _ = self.torch.cuda.mem_get_info()

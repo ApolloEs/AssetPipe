@@ -126,6 +126,17 @@ def test_the_prebuilt_image_only_downloads_weights() -> None:
     assert "server.py" in rent.start_command("weights")
 
 
+def test_prepare_uploads_the_rasterizer_and_its_patch_with_lf_endings(tmp_path, monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(rent, "run", lambda cmd, **kwargs: calls.append(list(cmd)))
+    monkeypatch.setattr(rent, "STATE", tmp_path)
+    rent.prepare("host", 22, "hf_x", "weights")
+    scp = next(c for c in calls if c[0] == "scp")
+    sent = [p.rsplit("/", 1)[-1].rsplit("\\", 1)[-1] for p in scp[-1 - len(rent.UPLOADS):-1]]
+    assert set(sent) >= {"setup.sh", "server.py", "uvraster.py", "o-voxel-uvraster.patch"}
+    assert all(rent.CRLF not in (tmp_path / "upload" / name).read_bytes() for name in rent.UPLOADS)
+
+
 def test_create_rents_the_image_it_is_given() -> None:
     fake = FakeVast({
         "create instance": [{"success": True, "new_contract": 58}],
