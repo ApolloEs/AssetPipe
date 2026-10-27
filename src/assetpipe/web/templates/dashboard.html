@@ -24,6 +24,66 @@
   <div class="tile{% if queue_totals.dead %} tile-bad{% endif %}"><span class="tile-value">{{ queue_totals.dead }}</span><span class="tile-label">dead tasks</span></div>
 </section>
 
+{% if gpu %}
+{% set s = gpu.session %}
+{% set st = gpu.state %}
+<section class="card" aria-labelledby="gpu-h">
+  <h2 id="gpu-h">GPU</h2>
+  {% if gpu.unavailable %}
+  <p class="flash flash-error" role="status">{{ gpu.unavailable }}</p>
+  {% endif %}
+  <dl class="detail">
+    <div><dt>Phase</dt><dd>
+      {% if s %}{{ badge(s.state) }}{% else %}<span class="badge">collecting</span>{% endif %}
+      {% if not s %}<strong>{{ gpu.demand.waiting }} of {{ gpu.batch_start }}</strong> waiting{% endif %}
+      {% if gpu.demand.at_gate %} · {{ gpu.demand.at_gate }} at a gate{% endif %}
+    </dd></div>
+    {% if st %}<div><dt>Why</dt><dd>{{ st.reason }}</dd></div>{% endif %}
+    {% if s %}
+    <div><dt>Card</dt><dd>{{ s.gpu_name or "?" }}{% if s.dph %} · ${{ "%.3f"|format(s.dph) }}/h{% endif %}
+      {% if s.instance_id %} · <span class="mono">instance {{ s.instance_id }}</span>{% endif %}
+      · started by {{ s.started_by }}</dd></div>
+    <div><dt>Up</dt><dd>{% if gpu.up %}{{ (gpu.up.total_seconds() // 60) | int }} min{% else %}–{% endif %}
+      {% if gpu.idle is not none %} · idle {{ (gpu.idle.total_seconds() // 60) | int }} min{% endif %}</dd></div>
+    <div><dt>Now</dt><dd>{{ s.detail or "–" }}</dd></div>
+    {% endif %}
+    <div><dt>Today</dt><dd>${{ "%.2f"|format(gpu.spent_today) }} of GPU time{% if gpu.daily_budget %} of a ${{ "%.2f"|format(gpu.daily_budget) }} cap{% endif %}
+      <span class="muted">(from $/h; data not included)</span></dd></div>
+    <div><dt>Choose a card</dt><dd>
+      {% if gpu.fast_path.median_seconds is not none %}click to contract {{ "%.1f"|format(gpu.fast_path.median_seconds) }} s (median of {{ gpu.fast_path.picks }})
+      {% else %}<span class="muted">no pick yet</span>{% endif %}
+      {% if gpu.fast_path.attempts %} · {{ gpu.fast_path.gone }} of {{ gpu.fast_path.attempts }} offers gone on create{% endif %}
+      <span class="muted">(30 days)</span></dd></div>
+    {% if st and not st.checks_ok %}<div><dt>Checks</dt><dd class="flash-error">{{ st.checks_problem }}</dd></div>{% endif %}
+  </dl>
+  <div class="actions">
+    <form method="post" action="{{ url_for('gpu.run_now') }}">
+      <button class="primary" {% if s or gpu.unavailable %}disabled{% endif %}>Run now</button>
+    </form>
+    <a class="button" href="{{ url_for('gpu.offers') }}" {% if s or gpu.unavailable %}aria-disabled="true"{% endif %}>Choose a card</a>
+    <form method="post" action="{{ url_for('gpu.release') }}">
+      <button class="danger" {% if not s or gpu.unavailable %}disabled{% endif %}>Release now</button>
+    </form>
+  </div>
+  {% if gpu.recent %}
+  <div class="table-scroll"><table>
+    <thead><tr><th>Requested</th><th>Card</th><th>By</th><th>State</th><th>Ended because</th></tr></thead>
+    <tbody>
+    {% for r in gpu.recent %}
+      <tr>
+        <td>{{ when(r.requested_at) }}</td>
+        <td>{{ r.gpu_name or "–" }}{% if r.dph %} · ${{ "%.3f"|format(r.dph) }}/h{% endif %}</td>
+        <td>{{ r.started_by }}</td>
+        <td>{{ badge(r.state) }}</td>
+        <td>{{ r.end_reason or "" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+{% endif %}
+
 <section class="card" aria-labelledby="jobs-h">
   <h2 id="jobs-h">Jobs by status</h2>
   <ul class="status-counts">

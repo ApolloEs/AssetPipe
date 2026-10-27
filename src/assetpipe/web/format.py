@@ -18,8 +18,9 @@ _DETAIL_MAX = 120
 
 # Status words grouped by what they mean for the reader. Anything else is neutral.
 _TONES = {
-    "good": {"DONE", "CATALOGED", "succeeded", "alive", "passed"},
-    "attention": {"CONCEPT_REVIEW", "ASSET_REVIEW", "QUARANTINED", "presumed dead", "warning"},
+    "good": {"DONE", "CATALOGED", "succeeded", "alive", "passed", "ready"},
+    "attention": {"CONCEPT_REVIEW", "ASSET_REVIEW", "QUARANTINED", "presumed dead", "warning",
+                  "renting", "booting", "releasing"},
     "bad": {"FAILED", "KILLED", "REJECTED", "dead", "failed"},
 }
 

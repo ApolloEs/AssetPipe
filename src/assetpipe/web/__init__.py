@@ -52,17 +52,19 @@ def create_app(
     providers = build_providers(settings) if providers is None else providers
 
     app = Flask(__name__)
-    # Signs the session cookie that carries flash() messages. A fresh key per
-    # process only means a pending message is lost on restart; nothing else
-    # lives in the session, so there is no secret to configure.
-    app.secret_key = secrets.token_hex(32)
+    # Signs the session cookie that carries flash() messages; nothing else lives
+    # in the session. SECRET_KEY keeps one key across gunicorn's processes: with
+    # a key per process, the redirect after a button can land on the other one
+    # and its message is lost.
+    app.secret_key = settings.secret_key or secrets.token_hex(32)
     app.extensions["assetpipe"] = Services(settings, engine, providers)
 
     # Imported here: the blueprints import services() from this module.
-    from assetpipe.web import api, catalog, dashboard, gates, jobs
+    from assetpipe.web import api, catalog, dashboard, gates, gpu, jobs
     from assetpipe.web.format import FILTERS
 
     app.register_blueprint(api.bp)
+    app.register_blueprint(gpu.bp)
     app.register_blueprint(gates.bp)
     app.register_blueprint(catalog.bp)
     app.register_blueprint(dashboard.bp)

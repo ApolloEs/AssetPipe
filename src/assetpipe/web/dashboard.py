@@ -2,7 +2,8 @@
 
 Read-only. Every number is derived from the tables at request time, never
 stored: queue depth, worker liveness and classifier agreement would all go
-stale or become unrecomputable if they were kept as columns.
+stale or become unrecomputable if they were kept as columns. The GPU panel's
+buttons post to web/gpu.py, which asks the gpu-manager.
 
 Worker liveness: alive = active and seen within one lease length. A busy
 worker is seen on every renew, an idle one on its idle touch; a worker that
@@ -20,7 +21,15 @@ from flask import Blueprint, render_template
 from sqlalchemy import Connection, text
 
 from assetpipe.contract import CONTRACT_VERSION
+from assetpipe.gpuhost.sessions import (
+    fast_path_stats,
+    open_session,
+    read_demand,
+    recent_sessions,
+    spent_today,
+)
 from assetpipe.web import services
+from assetpipe.web.gpu import manager_state
 
 bp = Blueprint("dashboard", __name__)
 
@@ -64,11 +73,31 @@ def dashboard() -> str:
             "classifier": _classifier(conn),
             "recent_jobs": _recent_jobs(conn),
             "cost": _cost(conn),
+            "gpu": _gpu(conn, svc.settings) if svc.settings.gpu_manager_url else None,
         }
     page["chart_data"] = _chart_data(queue, clauses)
     return render_template(
         "dashboard.html", contract_version=CONTRACT_VERSION, min_reported=MIN_REPORTED, **page
     )
+
+
+def _gpu(conn: Connection, settings) -> dict[str, Any]:
+    """The GPU panel: the session and demand from the tables, the reason from the manager."""
+    state, unavailable = manager_state()
+    session = open_session(conn)
+    now = conn.execute(text("SELECT now()")).scalar_one()
+    idle = None
+    if session is not None and session.state == "ready":
+        idle = now - (session.last_busy_at or session.ready_at or now)
+    return {
+        "state": state, "unavailable": unavailable, "session": session, "now": now,
+        "up": None if session is None or session.contract_at is None else now - session.contract_at,
+        "idle": idle, "demand": read_demand(conn), "spent_today": spent_today(conn),
+        "fast_path": fast_path_stats(conn), "recent": recent_sessions(conn, 5),
+        # The manager's own rules when it answers: it is the one that applies them
+        "batch_start": (state or {}).get("rules", {}).get("batch_start", settings.gpu_batch_start),
+        "daily_budget": ((state or {}).get("caps") or {}).get("daily_budget_usd", settings.gpu_daily_budget_usd),
+    }
 
 
 def _jobs_by_status(conn: Connection) -> dict[str, int]:

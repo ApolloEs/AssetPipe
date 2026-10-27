@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Choose a card{% endblock %}
+
+{% block head %}
+<script src="{{ url_for('static', filename='gpu_offers.js') }}" defer></script>
+{% endblock %}
+
+{% block content %}
+<h1>Choose a card</h1>
+<p class="lead">Offers that suit, cheapest expected session first (boot, half an hour of work and the
+  download, at each host's prices). The list refreshes every few seconds; an offer someone else took is
+  struck through. Renting starts billing.</p>
+
+<section class="card" aria-labelledby="offers-h">
+  <h2 id="offers-h">Offers <span class="muted" id="offers-age"></span></h2>
+  <p class="flash flash-error" id="offers-error" role="status" hidden></p>
+  <form method="post" action="{{ url_for('gpu.rent') }}" id="rent-form">
+    <label><input type="checkbox" name="fallback" checked>
+      If it is taken first, rent the next offer of the same card within 5% of its price</label>
+    <div class="table-scroll"><table class="offers">
+      <thead><tr><th>Card</th><th>$/h</th><th>Session ~$</th><th>Download</th><th>Reliability</th><th>Where</th><th></th></tr></thead>
+      <tbody id="offers-body"><tr><td colspan="7" class="muted">asking vast.ai…</td></tr></tbody>
+    </table></div>
+  </form>
+</section>
+<p><a href="{{ url_for('dashboard.dashboard') }}">Back to the dashboard</a></p>
+<noscript><p class="flash flash-error">This page needs JavaScript to list the offers.</p></noscript>
+
+<script type="application/json" id="offers-url">{{ url_for('gpu.offers_json') | tojson }}</script>
+{% endblock %}
