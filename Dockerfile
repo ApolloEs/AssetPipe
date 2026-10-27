@@ -47,10 +47,12 @@ FROM python:3.12-slim AS app
 
 # Libraries headless Blender links against. No display is used: Cycles renders
 # on the CPU (addendum 5), but the binary still loads these at startup.
+# openssh-client: the gpu-manager reaches the rented GPU over SSH (decision 0007).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         libx11-6 libxi6 libxxf86vm1 libxfixes3 libxrender1 libxext6 libxkbcommon0 \
         libsm6 libice6 libgl1 libegl1 libglib2.0-0 \
+        openssh-client \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=tools /opt/blender /opt/blender

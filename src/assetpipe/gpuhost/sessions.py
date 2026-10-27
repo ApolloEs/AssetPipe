@@ -1,0 +1,196 @@
+"""What the gpu-manager reads and writes: the demand for the GPU, and gpu_sessions rows.
+
+Demand is read from the tasks themselves, never stored: a job needs the GPU
+while one of its GPU-provider concept or mesh tasks is queued or running.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import Connection, Row, text
+
+from assetpipe.gpuhost.policy import OPEN, Demand, Session
+from assetpipe.providers import GPU_PROVIDERS
+from assetpipe.queue.tasks import PROVIDER_STAGES
+
+_PARAMS = {"providers": list(GPU_PROVIDERS), "stages": list(PROVIDER_STAGES)}
+
+
+def read_demand(conn: Connection) -> Demand:
+    row = conn.execute(
+        text(
+            """
+            WITH gpu_tasks AS (
+                SELECT t.job_id, t.status, t.created_at FROM tasks t JOIN jobs j ON j.id = t.job_id
+                WHERE j.provider = ANY(:providers) AND t.stage = ANY(:stages)
+                    AND t.status IN ('queued', 'leased')
+            )
+            SELECT
+                (SELECT count(DISTINCT job_id) FROM gpu_tasks) AS waiting,
+                (SELECT clock_timestamp() - min(created_at) FROM gpu_tasks WHERE status = 'queued') AS oldest,
+                (SELECT count(*) FROM jobs j
+                 WHERE j.provider = ANY(:providers)
+                   AND j.id NOT IN (SELECT job_id FROM gpu_tasks)
+                   AND (j.status = 'CONCEPT_REVIEW'
+                        OR EXISTS (SELECT 1 FROM part_jobs p WHERE p.job_id = j.id AND p.status = 'ASSET_REVIEW'))
+                ) AS at_gate
+            """
+        ),
+        _PARAMS,
+    ).one()
+    return Demand(waiting=row.waiting, at_gate=row.at_gate, oldest_wait=row.oldest)
+
+
+SESSION_COLUMNS = """
+    id, state, started_by, offer_id, instance_id, gpu_name, dph, host, port, detail, end_reason,
+    create_attempts, offers_gone, credit_before, credit_after,
+    requested_at, contract_at, ready_at, last_busy_at, ended_at
+"""
+# What update_session may write: the queue's columns stay out of reach
+WRITABLE = frozenset({
+    "state", "offer_id", "instance_id", "gpu_name", "dph", "host", "port", "detail", "end_reason",
+    "create_attempts", "offers_gone", "credit_before", "credit_after", "contract_at", "ready_at",
+    "last_busy_at",
+})
+
+
+def open_session(conn: Connection) -> Row | None:
+    return conn.execute(
+        text(f"SELECT {SESSION_COLUMNS} FROM gpu_sessions WHERE state = ANY(:open)"),
+        {"open": list(OPEN)},
+    ).one_or_none()
+
+
+def as_policy_session(row: Row | None) -> Session | None:
+    if row is None:
+        return None
+    return Session(state=row.state, started_by=row.started_by, contract_at=row.contract_at,
+                   ready_at=row.ready_at, last_busy_at=row.last_busy_at)
+
+
+def start_session(conn: Connection, started_by: str, **fields: Any) -> UUID:
+    """A new open session. The unique index refuses a second open one."""
+    unknown = set(fields) - WRITABLE - {"requested_at"}
+    if unknown:
+        raise ValueError(f"not gpu_sessions columns: {sorted(unknown)}")
+    columns = ["started_by", *fields]
+    return conn.execute(
+        text(f"INSERT INTO gpu_sessions ({', '.join(columns)}) "
+             f"VALUES ({', '.join(':' + c for c in columns)}) RETURNING id"),
+        {"started_by": started_by, **fields},
+    ).scalar_one()
+
+
+def update_session(conn: Connection, session_id: UUID, **fields: Any) -> None:
+    unknown = set(fields) - WRITABLE
+    if unknown:
+        raise ValueError(f"not writable gpu_sessions columns: {sorted(unknown)}")
+    if not fields:
+        return
+    sets = ", ".join(f"{c} = :{c}" for c in fields)
+    conn.execute(text(f"UPDATE gpu_sessions SET {sets} WHERE id = :id"), {"id": session_id, **fields})
+
+
+def touch_busy(conn: Connection, session_id: UUID) -> None:
+    conn.execute(text("UPDATE gpu_sessions SET last_busy_at = now() WHERE id = :id"), {"id": session_id})
+
+
+def close_session(conn: Connection, session_id: UUID, state: str, reason: str, **fields: Any) -> None:
+    """ended (released and confirmed gone) or failed (it never became ready, or broke)."""
+    if state not in ("ended", "failed"):
+        raise ValueError(f"a session closes as ended or failed, not {state!r}")
+    update_session(conn, session_id, **fields)
+    conn.execute(
+        text("UPDATE gpu_sessions SET state = :state, end_reason = :reason, ended_at = now() WHERE id = :id"),
+        {"id": session_id, "state": state, "reason": reason},
+    )
+
+
+def spent_today(conn: Connection) -> float:
+    """Today's GPU spend from $/h and the time each session was up (UTC day).
+
+    An estimate: data and storage charges are not in it (step 3 reconciles
+    with vast.ai's credit). Enough for GPU_DAILY_BUDGET_USD.
+    """
+    return float(conn.execute(
+        text(
+            """
+            SELECT coalesce(sum(dph * extract(epoch FROM
+                       least(coalesce(ended_at, now()), now())
+                       - greatest(contract_at, date_trunc('day', now()))) / 3600), 0)
+            FROM gpu_sessions
+            WHERE contract_at IS NOT NULL AND dph IS NOT NULL
+              AND coalesce(ended_at, now()) > date_trunc('day', now())
+            """
+        )
+    ).scalar_one())
+
+
+def fast_path_stats(conn: Connection, days: int = 30) -> Mapping[str, Any]:
+    """The Choose a card path: time from click to contract, and how often the offer was gone."""
+    row = conn.execute(
+        text(
+            """
+            SELECT
+                percentile_cont(0.5) WITHIN GROUP (
+                    ORDER BY extract(epoch FROM contract_at - requested_at)
+                ) FILTER (WHERE started_by = 'choose' AND contract_at IS NOT NULL) AS median_seconds,
+                count(*) FILTER (WHERE started_by = 'choose') AS picks,
+                coalesce(sum(create_attempts), 0) AS attempts,
+                coalesce(sum(offers_gone), 0) AS gone
+            FROM gpu_sessions WHERE requested_at > now() - :days
+            """
+        ),
+        {"days": timedelta(days=days)},
+    ).one()
+    return {"median_seconds": row.median_seconds, "picks": row.picks,
+            "attempts": row.attempts, "gone": row.gone}
+
+
+def recent_sessions(conn: Connection, limit: int = 10) -> list[Row]:
+    return list(conn.execute(
+        text(f"SELECT {SESSION_COLUMNS} FROM gpu_sessions ORDER BY requested_at DESC LIMIT :limit"),
+        {"limit": limit},
+    ))
+
+
+class Store:
+    """The functions above, each in its own transaction: what the manager calls.
+
+    The manager's tests pass an in-memory stand-in with the same methods.
+    """
+
+    def __init__(self, engine) -> None:
+        self.engine = engine
+
+    def demand(self) -> Demand:
+        with self.engine.connect() as conn:
+            return read_demand(conn)
+
+    def open(self) -> Row | None:
+        with self.engine.connect() as conn:
+            return open_session(conn)
+
+    def start(self, started_by: str, **fields: Any) -> UUID:
+        with self.engine.begin() as conn:
+            return start_session(conn, started_by, **fields)
+
+    def update(self, session_id: UUID, **fields: Any) -> None:
+        with self.engine.begin() as conn:
+            update_session(conn, session_id, **fields)
+
+    def busy(self, session_id: UUID) -> None:
+        with self.engine.begin() as conn:
+            touch_busy(conn, session_id)
+
+    def close(self, session_id: UUID, state: str, reason: str, **fields: Any) -> None:
+        with self.engine.begin() as conn:
+            close_session(conn, session_id, state, reason, **fields)
+
+    def spent_today(self) -> float:
+        with self.engine.connect() as conn:
+            return spent_today(conn)
