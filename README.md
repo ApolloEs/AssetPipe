@@ -76,21 +76,40 @@ are for running on this machine without Docker (see `.env.example`).
 
 The `trellis2` provider makes concept images with FLUX.2 [klein] 4B and meshes with
 TRELLIS.2, on a GPU rented from vast.ai (a 24 GB card; see decision 0004). The
-GPU's server listens only on the rented machine itself; the worker reaches it
-through an SSH tunnel, so nothing is exposed.
+GPU's server listens only on the rented machine itself; it is reached through an
+SSH tunnel, so nothing is exposed.
 
-1. Set `HF_TOKEN` in `.env` (see `.env.example`), and set up the vast.ai CLI once
-   (`uv tool install vastai --with pip-system-certs`, `vastai set api-key …`).
-2. `uv run python gpu/rent.py offers`: the cheapest suitable machines (free).
-3. `uv run python gpu/rent.py up --offer ID [ID …]`: billing starts. With
-   `GPU_IMAGE` set (the prebuilt image, below) the server is up about 11–13
-   minutes after `up` starts, mostly weights and model loading; otherwise the
-   full setup takes 12–25. `uv run python gpu/rent.py wait`
-   follows it.
-4. `docker compose --profile gpu up -d`, with `GPU_URL=http://gpu-tunnel:8100` in
-   `.env`: the New job form now offers `trellis2`.
-5. **`uv run python gpu/rent.py down` when done**: destroys the machine and confirms
-   nothing is billing. An instance left running costs money by the hour.
+The `gpu-manager` service rents on demand (decision 0007): when trellis2 work
+waits it rents a card, boots it, and releases it once nothing has needed it for
+a while. Nobody has to type a rental command.
+
+1. In `.env` (see `.env.example`): `HF_TOKEN`, `VAST_API_KEY`, `GPU_IMAGE`,
+   `GPU_URL=http://gpu-manager:8100`, `GPU_MANAGER_URL=http://gpu-manager:8101`
+   and `SECRET_KEY`. The SSH key whose public half is on your vast.ai account is
+   read from `%USERPROFILE%\.ssh\vast_ed25519`, or `VAST_SSH_KEY`.
+2. `docker compose --profile gpu up -d`. The New job form now offers `trellis2`,
+   and the dashboard has a GPU panel.
+3. **Collecting.** Nothing is rented until `GPU_BATCH_START` prompts (default 1)
+   wait for the GPU. Then the best offer (expected cost of a session, download
+   included) is rented, and the server is ready about 13 minutes later. Prompts
+   submitted meanwhile, or while it runs, go to the same GPU.
+4. **Releasing.** After `GPU_IDLE_MINUTES` (10) with nothing for the GPU, or
+   `GPU_GATE_GRACE_MINUTES` (15) when only gates wait, the instance is destroyed,
+   and the manager waits until vast.ai no longer lists it.
+5. **The dashboard's buttons.** **Run now** rents straight away, whatever the count.
+   **Choose a card** lists live offers and rents your pick in one request, falling
+   back to the same card within 5% if someone took it first. **Release now**
+   releases.
+6. Stopping the manager (`docker compose stop gpu-manager`, or `down`) destroys
+   what it rented. When it starts, it adopts an instance it rented before, and
+   destroys any other.
+
+Optional caps are unset by default, so no limit is written in code:
+`GPU_MAX_DPH`, `GPU_DAILY_BUDGET_USD` and `GPU_MAX_SESSION_HOURS`.
+
+By hand, without the manager: `uv run python gpu/rent.py offers | up --offer ID … |
+wait | status | down`, with the same `.env`. If the manager is running, it adopts
+what `up` rents.
 
 The prebuilt image: `uv run python gpu/rent.py build-image --repo <you>/assetpipe-gpu
 --push` (after `docker login`) builds `gpu/Dockerfile` here, no GPU needed, tags it
