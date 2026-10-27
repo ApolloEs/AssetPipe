@@ -72,3 +72,37 @@ def test_real_generation_is_off_by_default_and_ships_proprietary() -> None:
 def test_bad_generation_settings_are_refused(env: dict, message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         load_settings({**BASE, **env})
+
+
+def test_renting_defaults_rent_at_one_and_set_no_limit() -> None:
+    settings = load_settings(BASE)
+    assert settings.worker_role == "general"
+    assert (settings.gpu_batch_start, settings.gpu_idle_minutes, settings.gpu_gate_grace_minutes) == (1, 10, 15)
+    assert settings.gpu_max_dph is None and settings.gpu_daily_budget_usd is None
+    assert settings.gpu_max_session_hours is None and settings.gpu_batch_max_wait_minutes is None
+
+
+def test_caps_are_numbers_when_set() -> None:
+    settings = load_settings({**BASE, "GPU_MAX_DPH": "0.4", "GPU_DAILY_BUDGET_USD": "3",
+                              "GPU_BATCH_MAX_WAIT_MINUTES": "30"})
+    assert (settings.gpu_max_dph, settings.gpu_daily_budget_usd, settings.gpu_batch_max_wait_minutes) == (0.4, 3.0, 30)
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"WORKER_ROLE": "everything"}, "WORKER_ROLE must be one of"),
+        ({"WORKER_ROLE": "gpu"}, "WORKER_ROLE=gpu needs GPU_URL"),
+        ({"GPU_MAX_DPH": "cheap"}, "GPU_MAX_DPH must be a number"),
+        ({"GPU_DAILY_BUDGET_USD": "0"}, "must be positive, or unset"),
+        ({"GPU_BATCH_START": "0"}, "GPU_BATCH_START must be at least 1"),
+    ],
+)
+def test_bad_renting_settings_are_refused(env: dict, message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        load_settings({**BASE, **env})
+
+
+def test_the_vast_key_and_hf_token_never_appear_in_repr() -> None:
+    settings = load_settings({**BASE, "VAST_API_KEY": "vast-secret", "HF_TOKEN": "hf_secret", "SECRET_KEY": "s3"})
+    assert "vast-secret" not in repr(settings) and "hf_secret" not in repr(settings) and "s3" not in repr(settings)

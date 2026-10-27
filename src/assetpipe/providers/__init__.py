@@ -7,6 +7,10 @@ from assetpipe.providers.base import Provider
 from assetpipe.providers.fixture import LocalFixtureProvider
 from assetpipe.providers.trellis2 import Trellis2Provider
 
+# Providers whose concept and mesh tasks need the rented GPU: only the GPU
+# worker claims them, and only the gpu-manager's demand counts them.
+GPU_PROVIDERS = ("trellis2",)
+
 
 def build_providers(settings: Settings) -> dict[str, Provider]:
     """Every provider this deployment offers, keyed by the name jobs.provider stores.

@@ -60,6 +60,36 @@ class Settings:
     # generators allow commercial output; this is the owner's choice.
     generated_output_licence: str = "LicenseRef-Proprietary"
 
+    # Which tasks a worker claims: "general" takes everything but a GPU
+    # provider's concept and mesh tasks, "gpu" takes only those, while the GPU
+    # answers ready (decision 0007).
+    worker_role: str = "general"
+    # Signs the web app's session cookie (flash messages). Without one each
+    # gunicorn process makes its own, and a redirect can land on the other.
+    secret_key: str | None = field(default=None, repr=False)
+
+    # Renting on demand (gpu-manager, decision 0007). The web app reaches the
+    # manager at gpu_manager_url; without one the GPU panel is hidden.
+    gpu_manager_url: str | None = None
+    vast_api_key: str | None = field(default=None, repr=False)
+    hf_token: str | None = field(default=None, repr=False)
+    gpu_image: str | None = None
+    vast_ssh_key: Path = Path.home() / ".ssh" / "vast_ed25519"
+    # Rent once this many prompts wait for the GPU; Run now rents at once
+    gpu_batch_start: int = 1
+    # Release after this long with no GPU task, or with only gates waiting
+    gpu_idle_minutes: int = 10
+    gpu_gate_grace_minutes: int = 15
+    # Optional, unset by default: no limit is written in code
+    gpu_batch_max_wait_minutes: int | None = None
+    gpu_max_dph: float | None = None
+    gpu_daily_budget_usd: float | None = None
+    gpu_max_session_hours: float | None = None
+
+
+WORKER_ROLES = ("general", "gpu")
+
+
 def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
     """Build Settings from mapping. Collects every problem then raises once."""
     errors: list[str] = []
@@ -84,6 +114,24 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         raw =env.get(name, "").strip()
         return Path(raw).resolve() if raw else default
 
+    def optional_number(name: str, kind: type = float) -> float | int | None:
+        """Unset means no value (no limit); set, it must be a positive number."""
+        raw = env.get(name, "").strip()
+        if not raw:
+            return None
+        try:
+            value = kind(raw)
+        except ValueError:
+            errors.append(f"{name} must be a number, got {raw!r}")
+            return None
+        if value <= 0:
+            errors.append(f"{name} must be positive, or unset for no limit")
+            return None
+        return value
+
+    def text_or_none(name: str) -> str | None:
+        return env.get(name, "").strip() or None
+
     lease_seconds = integer("LEASE_SECONDS", 60)
 
     settings = Settings(
@@ -105,7 +153,29 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         generated_output_licence=(
             env.get("GENERATED_OUTPUT_LICENCE", "").strip() or "LicenseRef-Proprietary"
         ),
+        worker_role=env.get("WORKER_ROLE", "").strip() or "general",
+        secret_key=text_or_none("SECRET_KEY"),
+        gpu_manager_url=(text_or_none("GPU_MANAGER_URL") or "").rstrip("/") or None,
+        vast_api_key=text_or_none("VAST_API_KEY"),
+        hf_token=text_or_none("HF_TOKEN"),
+        gpu_image=text_or_none("GPU_IMAGE"),
+        vast_ssh_key=path("VAST_SSH_KEY", Path.home() / ".ssh" / "vast_ed25519"),
+        gpu_batch_start=integer("GPU_BATCH_START", 1),
+        gpu_idle_minutes=integer("GPU_IDLE_MINUTES", 10),
+        gpu_gate_grace_minutes=integer("GPU_GATE_GRACE_MINUTES", 15),
+        gpu_batch_max_wait_minutes=optional_number("GPU_BATCH_MAX_WAIT_MINUTES", int),
+        gpu_max_dph=optional_number("GPU_MAX_DPH"),
+        gpu_daily_budget_usd=optional_number("GPU_DAILY_BUDGET_USD"),
+        gpu_max_session_hours=optional_number("GPU_MAX_SESSION_HOURS"),
     )
+
+    if settings.worker_role not in WORKER_ROLES:
+        errors.append(f"WORKER_ROLE must be one of {', '.join(WORKER_ROLES)}, got {settings.worker_role!r}")
+    if settings.worker_role == "gpu" and not settings.gpu_url:
+        errors.append("WORKER_ROLE=gpu needs GPU_URL: the GPU worker only runs a GPU provider's tasks")
+    for name in ("GPU_BATCH_START", "GPU_IDLE_MINUTES", "GPU_GATE_GRACE_MINUTES"):
+        if getattr(settings, name.lower()) < 1:
+            errors.append(f"{name} must be at least 1")
 
     if settings.trellis_pipeline_type not in TRELLIS_PIPELINE_TYPES:
         errors.append(

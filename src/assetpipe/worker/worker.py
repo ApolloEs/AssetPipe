@@ -16,7 +16,8 @@ import shutil
 import socket
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
@@ -39,6 +40,20 @@ from assetpipe.queue.tasks import (
 from assetpipe.worker.stage import Aborted, Stage, StageContext
 
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Route:
+    """Which tasks of its stages this worker claims (claim()'s provider filters),
+    and whether it may claim at all right now: the GPU worker claims only while
+    the GPU answers ready, so its tasks wait instead of failing."""
+
+    providers: Sequence[str] | None = None
+    exclude_providers: Sequence[str] | None = None
+    ready: Callable[[], bool] = lambda: True
+
+
+ANY = Route()
 
 
 def mark_owners_failed(conn: Connection, dead: Sequence[DeadTask]) -> None:
@@ -99,13 +114,18 @@ def attempt_dir(settings: Settings, lease: Lease) -> Path:
     """This attempt's private directory. tokens never repeat so it is always new"""
     return settings.storage_dir / "tasks" / str(lease.task_id) / str(lease.token)
 
-def run_once(engine: Engine, settings: Settings, stages: Mapping[str, Stage]) -> bool:
+def run_once(engine: Engine, settings: Settings, stages: Mapping[str, Stage], route: Route = ANY) -> bool:
     """Claim and run at most one task. Return false if there was nothing to claim"""
     lease_for = timedelta(seconds=settings.lease_seconds)
+    if not route.ready():
+        return False
 
     claimed_at = time.monotonic() # before the claim is sent (see LeaseKeeper)
     with engine.begin() as conn:
-        lease = claim(conn, settings.worker_id, lease_for, stages=list(stages))
+        lease = claim(
+            conn, settings.worker_id, lease_for, stages=list(stages),
+            providers=route.providers, exclude_providers=route.exclude_providers,
+        )
     if lease is None:
         return False
 
@@ -166,6 +186,7 @@ def run_forever(
         settings: Settings,
         stages: Mapping[str, Stage],
         *,
+        route: Route = ANY,
         stop: threading.Event | None = None,
         idle_sleep: float = 1.0,
 ) -> None:
@@ -183,7 +204,7 @@ def run_forever(
     try:
         while not stop.is_set():
             try:
-                worked = run_once(engine, settings, stages)
+                worked = run_once(engine, settings, stages, route)
                 # Idle: say so, once per heartbeat interval, so the dashboard
                 # can tell an idle worker from a dead one.
                 if not worked and time.monotonic() - last_touch >= settings.heartbeat_seconds:

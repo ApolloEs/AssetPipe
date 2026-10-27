@@ -78,6 +78,10 @@ _BACKOFF = "LEAST(10 * power(2, attempts - 1), 600) * interval '1 second'"
 
 _RETURNING = "RETURNING id, stage, job_id, part_job_id, status, last_error"
 
+# The stages that call the job's provider. claim() routes them by provider;
+# a GPU provider's tasks of these stages need its GPU.
+PROVIDER_STAGES = ("concept", "mesh")
+
 
 def _lease_params(lease: Lease) -> dict[str, object]:
     return {"task_id": lease.task_id, "token": lease.token}
@@ -136,11 +140,20 @@ def enqueue(conn: Connection, task: NewTask) -> UUID:
         {"stage": task.stage, "job_id": task.job_id, "part_job_id": task.part_job_id},
     ).scalar_one()
 
-def claim(conn: Connection, worker_id: str, lease_for: timedelta, *, stages: Sequence[str] | None = None) -> Lease | None:
+def claim(
+    conn: Connection, worker_id: str, lease_for: timedelta, *, stages: Sequence[str] | None = None,
+    providers: Sequence[str] | None = None, exclude_providers: Sequence[str] | None = None,
+) -> Lease | None:
     """Lease the oldest runnable task or return None if there is none
-    
+
     stages limits the claim to tasks this worker can run. a task for any other stage waits in the queue for a worker that can
     None claims any stage (for tests), a worker always passes its own list
+
+    providers and exclude_providers filter by the job's provider, and only on
+    the stages that call one (PROVIDER_STAGES); every other stage is claimed
+    whatever made the job. The GPU worker takes trellis2's concept and mesh
+    tasks (providers), the general worker everything else (exclude_providers),
+    so a trellis2 task waits for the GPU instead of failing without it.
 
     Commit right after this, the lease only protects the task once other workers can see it
     """
@@ -155,17 +168,27 @@ def claim(conn: Connection, worker_id: str, lease_for: timedelta, *, stages: Seq
                 lease_expires_at = clock_timestamp() + :lease_for,
                 last_heartbeat_at = clock_timestamp()
             WHERE id = (
-                SELECT id FROM tasks
-                WHERE status = 'queued' AND run_after <= clock_timestamp()
-                    AND (CAST(:stages AS text[]) IS NULL OR stage = ANY(:stages))
-                ORDER BY run_after
+                SELECT t.id FROM tasks t JOIN jobs j ON j.id = t.job_id
+                WHERE t.status = 'queued' AND t.run_after <= clock_timestamp()
+                    AND (CAST(:stages AS text[]) IS NULL OR t.stage = ANY(:stages))
+                    AND (CAST(:providers AS text[]) IS NULL
+                         OR t.stage <> ALL(:provider_stages) OR j.provider = ANY(:providers))
+                    AND (CAST(:exclude AS text[]) IS NULL
+                         OR t.stage <> ALL(:provider_stages) OR j.provider <> ALL(:exclude))
+                ORDER BY t.run_after
                 LIMIT 1
-                FOR UPDATE SKIP LOCKED
+                FOR UPDATE OF t SKIP LOCKED
             )
             RETURNING id, lease_token, stage, job_id, part_job_id, attempts
             """
         ),
-        {"worker_id": worker_id, "lease_for": lease_for, "stages": None if stages is None else list(stages)},
+        {
+            "worker_id": worker_id, "lease_for": lease_for,
+            "stages": None if stages is None else list(stages),
+            "providers": None if providers is None else list(providers),
+            "exclude": None if exclude_providers is None else list(exclude_providers),
+            "provider_stages": list(PROVIDER_STAGES),
+        },
     ).one_or_none()
 
     if row is None:
