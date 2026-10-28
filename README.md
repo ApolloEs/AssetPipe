@@ -102,7 +102,16 @@ a while. Nobody has to type a rental command.
    releases. If jobs are using or waiting for the GPU, it asks first. Those jobs
    are then held: they rent no new GPU by themselves, and run on the next one,
    when you press Run now or Choose a card, or new work arrives.
-7. **Cancelling.** The catalog lists every job in progress, at any step. Tick
+7. **Fixing what the generator got wrong (decision 0008).** The mesh is built from
+   one image and guesses what it hides, so check that every part shows.
+   - **Concept gate:** **Edit** redraws a candidate as an instruction says. It is
+     good for appearance and parts, e.g. "thicker legs", but it does not change
+     the camera angle. **Other views** draws back, side and top of a candidate;
+     any image can be accepted.
+   - **Asset gate:** **Regenerate** can mesh another image at `1024_cascade`,
+     for thin parts. **Back to the concept gate** starts a new round, edited from
+     this image or from an amended prompt.
+8. **Cancelling.** The catalog lists every job in progress, at any step. Tick
    jobs to cancel them, with an optional reason; each job page has a Cancel
    button too. A cancelled job's running work stops at once.
 6. Stopping the manager (`docker compose stop gpu-manager`, or `down`) destroys
