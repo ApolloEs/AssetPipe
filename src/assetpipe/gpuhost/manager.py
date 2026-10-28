@@ -61,6 +61,7 @@ MAX_FAILED_IN_A_ROW = 2  # then automatic renting stops until a button is presse
 # often, for this long, until another session is requested (decision 0009)
 SETTLE_EVERY = timedelta(minutes=1)
 SETTLE_WINDOW = timedelta(minutes=30)
+SETTLE_STEP = 0.0001  # $: smaller drops are rounding
 
 
 def utcnow() -> datetime:
@@ -559,8 +560,9 @@ class Manager:
         if row is None:
             return
         credit = self._credit()
-        if credit is not None and credit < float(row.credit_after):
-            log.info("session %s: credit settled at $%.4f (was $%.4f at release)",
+        # A hundredth of a cent: the stored numeric and the API's float differ in the last digits
+        if credit is not None and credit < float(row.credit_after) - SETTLE_STEP:
+            log.info("session %s: credit settled at $%.4f (was $%.4f)",
                      row.id, credit, float(row.credit_after))
             self.store.update(row.id, credit_after=credit)
 

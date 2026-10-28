@@ -1,6 +1,6 @@
 # 0009: Dollars per asset
 
-Status: accepted, 29 Oct 2026. Verification on a paid run is pending.
+Status: accepted, 28 Oct 2026. Verified on vast.ai the same day.
 
 ## Context
 
@@ -63,6 +63,39 @@ weights, the idle tail before release, and storage (decision 0007).
   "or more" on the job page and get a "+" on the catalog card.
 - Migration 0010 backfills the mesh GPU time already recorded inside a
   session's window.
+
+## What the paid run showed (28 Oct, RTX A6000 at $0.433/h, $0.22)
+
+The run sent three prompts (a brass oil lamp, a wooden three-legged stool, a
+red fire hydrant) through both gates to the catalog, in one session.
+- **The charge.**
+  - The session was up 33.6 min, estimated at $0.2424.
+  - vast.ai charged $0.2219 ($6.2098 → $5.9880).
+  - The estimate was $0.02 high. The A6000 session before it came out $0.015
+    low ($0.320 against $0.335), so in practice the estimate is good to about
+    two cents a session either way.
+- **Arrears.** The credit read at release was $6.0173. Four more charges
+  landed in the next 4 minutes, $0.029 in all, and the settling re-reads
+  caught every one. The session before it had $0.047 land within 5 minutes.
+  Without the re-reads, both sessions would have been off by more than
+  "a few cents".
+- **Per job:**
+
+  | Job | GPU-s | Own GPU time | Overhead share | API | Total |
+  |---|---|---|---|---|---|
+  | Oil lamp | 109.8 | $0.0132 | $0.0591 | $0.0001 | $0.0724 |
+  | Stool | 129.9 | $0.0156 | $0.0699 | $0.0001 | $0.0856 |
+  | Fire hydrant | 97.2 | $0.0117 | $0.0523 | $0.0001 | $0.0641 |
+
+- **The three jobs' GPU costs add up to the charge:** $0.2219 against $0.2219.
+  This holds by construction once every GPU-second in the session belongs to
+  a job. What the run checked is the input: a settled credit, and an estimate
+  that agrees with it.
+- **Overhead dominates.** The jobs' own GPU time was 337 s, $0.041, which is
+  18% of the charge. Boot, download and the 10-minute idle tail were the other
+  82%, so sharing one session among more jobs is the lever (step 7).
+- **Classifier calls:** about 630 input and 65 output tokens each, roughly
+  $0.0001 a call.
 
 ## Parked
 
