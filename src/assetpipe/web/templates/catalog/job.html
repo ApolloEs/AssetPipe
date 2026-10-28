@@ -12,6 +12,17 @@
 <header class="card-head">
   <h1>{{ job.prompt }}</h1>
   <p class="meta">{{ badge(job.status) }} <span class="mono">{{ job.id }}</span></p>
+  {% if job.cancelled_at %}
+  <p class="flash flash-error">Cancelled {{ when(job.cancelled_at) }}{% if job.cancel_reason %}: {{ job.cancel_reason }}{% endif %}</p>
+  {% endif %}
+  {% if cancellable %}
+  <form method="post" action="{{ url_for('catalog.cancel') }}" class="actions">
+    <input type="hidden" name="job_id" value="{{ job.id }}">
+    <input type="hidden" name="next" value="{{ url_for('catalog.job', job_id=job.id) }}">
+    <input type="text" name="reason" maxlength="500" placeholder="Reason (optional)" aria-label="Reason (optional)">
+    <button class="danger" onclick="return confirm('Cancel this job? Its running work stops and nothing more is made for it.')">Cancel job</button>
+  </form>
+  {% endif %}
 </header>
 
 <section class="card" aria-labelledby="provenance-h">

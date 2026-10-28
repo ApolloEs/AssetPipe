@@ -58,6 +58,7 @@ class Row:
     ready_at: datetime | None = None
     last_busy_at: datetime | None = None
     ended_at: datetime | None = None
+    holds_waiting_work: bool = False
 
     @property
     def _mapping(self) -> dict:
@@ -395,3 +396,29 @@ def test_nothing_is_rented_until_the_account_could_be_read(rig) -> None:
     rig.clock.advance(minutes=1)
     rig.m.tick()
     assert rig.vast.created == [1]
+
+
+def test_a_release_confirmed_with_work_waiting_holds_it_back(rig) -> None:
+    rig.store.demand_now = Demand(2)
+    boot_to_ready(rig)
+    rig.m.release_holds = True
+    rig.m.release_now.set()
+    rig.m.tick()  # releasing; the fake vast.ai destroys at once, so it ends in this tick
+    released = rig.store.rows[-1]
+    assert released.state == "ended" and released.holds_waiting_work
+    assert "holding the waiting jobs back" in released.end_reason
+    # The real store now reports the same jobs as held (hold_since): nothing is rented again
+    rig.store.demand_now = Demand(2, held=2)
+    rig.clock.advance(minutes=2)
+    rig.m.tick()
+    assert rig.store.open() is None and len(rig.vast.created) == 1
+    assert "held since Release now" in rig.m.decision.reason
+
+
+def test_a_plain_release_holds_nothing(rig) -> None:
+    rig.store.demand_now = Demand(1)
+    boot_to_ready(rig)
+    rig.store.demand_now = Demand(0)
+    rig.m.release_now.set()
+    rig.m.tick()
+    assert rig.store.rows[-1].holds_waiting_work is False

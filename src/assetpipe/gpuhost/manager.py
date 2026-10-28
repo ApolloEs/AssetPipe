@@ -122,6 +122,7 @@ class Manager:
         self.next_auto_at: datetime | None = None  # after an automatic rent found nothing, wait
         self.run_now = threading.Event()
         self.release_now = threading.Event()
+        self.release_holds = False  # with release_now: the waiting work must not rent again by itself
         self.checks: dict[str, dict] = {}
         self.checks_at: datetime | None = None
         self.cache = OfferCache()
@@ -299,8 +300,11 @@ class Manager:
                 return
             self.run_now.clear()
             if row.state in ("booting", "ready") and decision.action == RELEASE:
+                # A Release now that was confirmed while work waited holds that work back
+                hold = self.release_now.is_set() and self.release_holds
                 self.release_now.clear()
-                self.begin_release(row, "ended", decision.reason)
+                self.release_holds = False
+                self.begin_release(row, "ended", decision.reason, hold=hold)
             elif row.state == "booting":
                 self.boot_step(row, now)
             elif row.state == "ready":
@@ -490,13 +494,15 @@ class Manager:
         self.failed_in_a_row += 1
         self.begin_release(row, "failed", reason)
 
-    def begin_release(self, row, final_state: str, reason: str) -> None:
+    def begin_release(self, row, final_state: str, reason: str, *, hold: bool = False) -> None:
         if self.tunnel is not None:
             self.tunnel.stop()
             self.tunnel = None
         self.boot = None
+        if hold:
+            reason += ", holding the waiting jobs back"
         self.release = Release(final_state, reason, self.clock() + RELEASE_DEADLINE)
-        self.store.update(row.id, state="releasing", detail=f"releasing: {reason}")
+        self.store.update(row.id, state="releasing", detail=f"releasing: {reason}", holds_waiting_work=hold)
         self.release_step(self.store.open(), self.clock())
 
     def release_step(self, row, now: datetime) -> None:

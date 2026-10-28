@@ -95,3 +95,24 @@ def test_a_closed_session_counts_as_none() -> None:
 def test_idle_counts_from_ready_when_nothing_ran_yet() -> None:
     session = Session("ready", "auto", contract_at=NOW - minutes(25), ready_at=NOW - minutes(11))
     assert decide(Demand(0), session, NOW, Rules()).action == RELEASE
+
+
+@pytest.mark.parametrize(
+    ("demand", "kwargs", "action", "said"),
+    [
+        # Held jobs alone never rent, and the reason says what would
+        (Demand(3, held=3), {}, COLLECT, "3 job(s) held since Release now"),
+        # New work rents, and the held jobs run on that GPU too
+        (Demand(4, held=3), {}, RENT, "1 of 1 waiting; 3 held since Release now"),
+        (Demand(3, held=3), {"run_now": True}, RENT, "Run now"),
+    ],
+)
+def test_held_jobs_wait_for_a_manual_rental_or_new_work(demand, kwargs, action, said) -> None:
+    decision = decide(demand, None, NOW, Rules(), **kwargs)
+    assert decision.action == action and said in decision.reason
+
+
+def test_a_held_jobs_long_wait_does_not_rent_either() -> None:
+    # oldest_wait leaves held tasks out (read_demand), so only fresh work can trip it
+    demand = Demand(2, held=2, oldest_wait=None)
+    assert decide(demand, None, NOW, Rules(batch_max_wait_minutes=1)).action == COLLECT

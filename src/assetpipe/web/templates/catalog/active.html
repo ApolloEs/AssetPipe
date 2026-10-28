@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% from "catalog/_active.html" import active_list %}
+{% block title %}In progress{% endblock %}
+
+{% block content %}
+<h1>In progress</h1>
+<p class="lead">
+  {% if chosen %}The jobs that were using or waiting for the GPU when it was released.
+  {% elif gpu_only %}Jobs using or waiting for the GPU.
+  {% else %}Every job not finished yet, at any step.{% endif %}
+  Cancelling stops a job's running work at once and makes nothing more for it.
+</p>
+<p class="muted">
+  Show: <a href="{{ url_for('catalog.active') }}">all</a> ·
+  <a href="{{ url_for('catalog.active', gpu=1) }}">using or waiting for the GPU</a>
+</p>
+<section class="card" aria-label="Jobs in progress">
+  {{ active_list(jobs, request.full_path) }}
+</section>
+{% endblock %}

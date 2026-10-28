@@ -21,7 +21,7 @@ _TONES = {
     "good": {"DONE", "CATALOGED", "succeeded", "alive", "passed", "ready"},
     "attention": {"CONCEPT_REVIEW", "ASSET_REVIEW", "QUARANTINED", "presumed dead", "warning",
                   "renting", "booting", "releasing"},
-    "bad": {"FAILED", "KILLED", "REJECTED", "dead", "failed"},
+    "bad": {"FAILED", "KILLED", "REJECTED", "dead", "failed", "cancelled"},
 }
 
 

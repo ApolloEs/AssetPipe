@@ -1,9 +1,18 @@
 {% extends "base.html" %}
 {% from "_macros.html" import when %}
+{% from "catalog/_active.html" import active_list %}
 {% block title %}Catalog{% endblock %}
 
 {% block content %}
 <h1>Catalog</h1>
+
+{% if jobs %}
+<section class="card" aria-labelledby="active-h">
+  <h2 id="active-h">In progress <span class="muted">({{ jobs | length }})</span></h2>
+  {{ active_list(jobs, url_for('catalog.catalog')) }}
+</section>
+{% endif %}
+
 <p class="lead">Every asset that passed the contract. Hover a turntable to spin it.</p>
 
 {% if assets %}

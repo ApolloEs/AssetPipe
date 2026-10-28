@@ -7,7 +7,7 @@ while one of its GPU-provider concept or mesh tasks is queued or running.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -20,18 +20,26 @@ from assetpipe.queue.tasks import PROVIDER_STAGES
 _PARAMS = {"providers": list(GPU_PROVIDERS), "stages": list(PROVIDER_STAGES)}
 
 
-def read_demand(conn: Connection) -> Demand:
+def read_demand(conn: Connection, since: datetime | None = None) -> Demand:
+    """What waits for the GPU. With `since` (a release that held work back),
+    a job whose waiting GPU tasks were all created before it is held: it runs
+    on the next GPU, but does not rent one by itself. A task created after it
+    (a new prompt, a gate accept on a held job) counts as usual."""
     row = conn.execute(
         text(
             """
             WITH gpu_tasks AS (
-                SELECT t.job_id, t.status, t.created_at FROM tasks t JOIN jobs j ON j.id = t.job_id
+                SELECT t.job_id, t.status, t.created_at,
+                       CAST(:since AS timestamptz) IS NOT NULL AND t.created_at <= :since AS held
+                FROM tasks t JOIN jobs j ON j.id = t.job_id
                 WHERE j.provider = ANY(:providers) AND t.stage = ANY(:stages)
                     AND t.status IN ('queued', 'leased')
             )
             SELECT
                 (SELECT count(DISTINCT job_id) FROM gpu_tasks) AS waiting,
-                (SELECT clock_timestamp() - min(created_at) FROM gpu_tasks WHERE status = 'queued') AS oldest,
+                (SELECT count(DISTINCT job_id) FROM gpu_tasks WHERE NOT held) AS fresh,
+                (SELECT clock_timestamp() - min(created_at) FROM gpu_tasks
+                 WHERE status = 'queued' AND NOT held) AS oldest,
                 (SELECT count(*) FROM jobs j
                  WHERE j.provider = ANY(:providers)
                    AND j.id NOT IN (SELECT job_id FROM gpu_tasks)
@@ -40,9 +48,28 @@ def read_demand(conn: Connection) -> Demand:
                 ) AS at_gate
             """
         ),
-        _PARAMS,
+        {**_PARAMS, "since": since},
     ).one()
-    return Demand(waiting=row.waiting, at_gate=row.at_gate, oldest_wait=row.oldest)
+    return Demand(waiting=row.waiting, at_gate=row.at_gate, oldest_wait=row.oldest,
+                  held=row.waiting - row.fresh)
+
+
+def hold_since(conn: Connection) -> datetime | None:
+    """When the latest holding release happened, unless a GPU was rented since.
+
+    A later session that reached a contract ends the hold: the held work runs
+    on it. A rental attempt that never got a contract does not."""
+    return conn.execute(
+        text(
+            """
+            SELECT h.ended_at FROM gpu_sessions h
+            WHERE h.holds_waiting_work AND h.ended_at IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM gpu_sessions s
+                              WHERE s.requested_at > h.ended_at AND s.contract_at IS NOT NULL)
+            ORDER BY h.ended_at DESC LIMIT 1
+            """
+        )
+    ).scalar_one_or_none()
 
 
 SESSION_COLUMNS = """
@@ -54,7 +81,7 @@ SESSION_COLUMNS = """
 WRITABLE = frozenset({
     "state", "offer_id", "instance_id", "gpu_name", "dph", "host", "port", "detail", "end_reason",
     "create_attempts", "offers_gone", "credit_before", "credit_after", "contract_at", "ready_at",
-    "last_busy_at",
+    "last_busy_at", "holds_waiting_work",
 })
 
 
@@ -169,7 +196,7 @@ class Store:
 
     def demand(self) -> Demand:
         with self.engine.connect() as conn:
-            return read_demand(conn)
+            return read_demand(conn, hold_since(conn))
 
     def open(self) -> Row | None:
         with self.engine.connect() as conn:

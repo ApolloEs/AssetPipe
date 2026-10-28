@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% from "_macros.html" import badge %}
+{% block title %}Release the GPU?{% endblock %}
+
+{% block content %}
+<h1>Release the GPU while jobs are active?</h1>
+<p class="lead">{{ jobs | length }} job(s) are using or waiting for the GPU. A running one stops and goes back to the queue.
+  Either way they are held: they rent no new GPU by themselves, and run on the next one, when you press
+  Run now or Choose a card, or new work arrives.</p>
+
+<section class="card" aria-label="Jobs using or waiting for the GPU">
+  <div class="table-scroll"><table>
+    <thead><tr><th>Prompt</th><th>Status</th><th>GPU</th></tr></thead>
+    <tbody>
+    {% for j in jobs %}
+      <tr>
+        <td><a href="{{ url_for('catalog.job', job_id=j.id) }}">{{ j.prompt | truncate(70) }}</a></td>
+        <td>{{ badge(j.status) }}{% if j.stage %} {{ j.stage }}{% endif %}</td>
+        <td>{% if j.on_gpu %}<span class="badge badge-attention">running now</span>{% else %}<span class="badge">queued</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <form method="post" action="{{ url_for('gpu.release') }}" class="actions">
+    <button class="danger" name="confirm" value="hold">Release, keep them waiting</button>
+    <button class="danger" name="confirm" value="cancel">Release and choose jobs to cancel</button>
+    <a class="button" href="{{ url_for('dashboard.dashboard') }}">Don't release</a>
+  </form>
+</section>
+{% endblock %}

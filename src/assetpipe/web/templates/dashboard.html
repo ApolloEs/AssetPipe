@@ -35,7 +35,8 @@
   <dl class="detail">
     <div><dt>Phase</dt><dd>
       {% if s %}{{ badge(s.state) }}{% else %}<span class="badge">collecting</span>{% endif %}
-      {% if not s %}<strong>{{ gpu.demand.waiting }} of {{ gpu.batch_start }}</strong> waiting{% endif %}
+      {% if not s %}<strong>{{ gpu.demand.waiting - gpu.demand.held }} of {{ gpu.batch_start }}</strong> waiting{% endif %}
+      {% if gpu.demand.held %} · <a href="{{ url_for('catalog.active', gpu=1) }}">{{ gpu.demand.held }} held since Release now</a>{% endif %}
       {% if gpu.demand.at_gate %} · {{ gpu.demand.at_gate }} at a gate{% endif %}
     </dd></div>
     {% if st %}<div><dt>Why</dt><dd>{{ st.reason }}</dd></div>{% endif %}

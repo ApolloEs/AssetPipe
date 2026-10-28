@@ -7,7 +7,7 @@ published to the host. Standard library, like gpu/server.py:
     GET  /offers    the Choose a card list: ranked, with its age, vanished ones marked gone
     POST /rent      {offer_id, fallback}: the fast path, click to contract
     POST /run-now   rent at the next tick, whatever the count waiting
-    POST /release   release at the next tick
+    POST /release   {hold}: release at the next tick; hold keeps the waiting jobs from renting again
 
 Each request runs in its own thread; /rent makes the create call in it.
 """
@@ -37,14 +37,19 @@ def make_handler(manager) -> type[BaseHTTPRequestHandler]:
             if self.path == "/run-now":
                 manager.run_now.set()
                 return self._json(202, {"ok": True})
-            if self.path == "/release":
-                manager.release_now.set()
-                return self._json(202, {"ok": True})
-            if self.path != "/rent":
+            if self.path not in ("/release", "/rent"):
                 return self._json(404, {"error": "not found"})
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                body = json.loads(self.rfile.read(length) or b"null")
+                body = json.loads(self.rfile.read(length) or b"null") or {}
+            except ValueError:
+                return self._json(400, {"error": "body must be JSON"})
+            if self.path == "/release":
+                # hold: the jobs using or waiting for the GPU must not rent another by themselves
+                manager.release_holds = bool(body.get("hold", False))
+                manager.release_now.set()
+                return self._json(202, {"ok": True})
+            try:
                 offer_id = int(body["offer_id"])
                 fallback = bool(body.get("fallback", True))
             except (ValueError, TypeError, KeyError):

@@ -74,3 +74,58 @@ def test_an_unreachable_manager_is_named_not_crashed_on(client, manager) -> None
     page = client.get("/dashboard").get_data(as_text=True)
     assert "does not answer" in page
     assert client.get("/gpu/offers.json").status_code == 503
+
+
+def gpu_job(engine):
+    """A trellis2 job with a queued concept task: it waits for the GPU."""
+    from sqlalchemy import text
+
+    with engine.begin() as conn:
+        job_id = conn.execute(text(
+            "INSERT INTO jobs (idempotency_key, prompt, profile, declared_size_meters, provider, seed, requested_mode) "
+            "VALUES (gen_random_uuid()::text, 'a lamp', 'prop', 0.5, 'trellis2', 1, 'single') RETURNING id")).scalar_one()
+        conn.execute(text("INSERT INTO tasks (stage, job_id) VALUES ('concept', :j)"), {"j": job_id})
+    return job_id
+
+
+def test_release_with_gpu_work_asks_first(client, manager, engine) -> None:
+    gpu_job(engine)
+    page = client.post("/gpu/release").get_data(as_text=True)
+    assert "Release the GPU while jobs are active?" in page and "a lamp" in page
+    assert manager.posted == []
+
+
+def test_keep_waiting_releases_with_the_hold(client, manager, engine) -> None:
+    gpu_job(engine)
+    assert client.post("/gpu/release", data={"confirm": "hold"}).status_code == 303
+    assert manager.posted == [("/release", {"hold": True})]
+
+
+def test_choose_jobs_to_cancel_releases_then_lists_them(client, manager, engine) -> None:
+    job_id = gpu_job(engine)
+    reply = client.post("/gpu/release", data={"confirm": "cancel"})
+    assert reply.status_code == 303 and "/catalog/active?ids=" + str(job_id) in reply.headers["Location"]
+    assert manager.posted == [("/release", {"hold": True})]
+    assert "a lamp" in client.get(reply.headers["Location"]).get_data(as_text=True)
+
+
+def test_release_without_gpu_work_needs_no_confirmation(client, manager) -> None:
+    assert client.post("/gpu/release").status_code == 303
+    assert manager.posted == [("/release", {"hold": False})]
+
+
+def test_the_catalog_lists_jobs_in_progress_and_cancels_the_ticked_ones(client, engine) -> None:
+    from sqlalchemy import text
+
+    keep, drop = gpu_job(engine), gpu_job(engine)
+    page = client.get("/catalog").get_data(as_text=True)
+    assert "In progress" in page and f'value="{keep}"' in page and f'value="{drop}"' in page
+    reply = client.post("/jobs/cancel", data={"job_id": [str(drop)], "reason": "not needed", "next": "/catalog"},
+                        follow_redirects=True)
+    assert "Cancelled 1 job(s)" in reply.get_data(as_text=True)
+    with engine.connect() as conn:
+        rows = dict(conn.execute(text("SELECT id, status FROM jobs")).all())
+    assert rows[drop] == "KILLED" and rows[keep] == "QUEUED"
+    assert "not needed" in client.get(f"/jobs/{drop}").get_data(as_text=True)
+    assert "Cancel job" not in client.get(f"/jobs/{drop}").get_data(as_text=True)
+    assert "Cancel job" in client.get(f"/jobs/{keep}").get_data(as_text=True)

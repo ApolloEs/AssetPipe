@@ -24,6 +24,7 @@ from flask import (
 )
 
 from assetpipe.web import services
+from assetpipe.web.catalog import active_jobs
 
 bp = Blueprint("gpu", __name__, url_prefix="/gpu")
 
@@ -78,13 +79,34 @@ def run_now() -> Response:
 
 
 @bp.post("/release")
-def release() -> Response:
-    return _button("/release", "Release now: releasing at the next tick")
+def release() -> Response | str:
+    """Release now. With jobs using or waiting for the GPU, ask first.
+
+    Either answer holds those jobs back: they run on the next GPU, but rent
+    none by themselves. "cancel" then opens them in the In progress list.
+    """
+    with services().engine.connect() as conn:
+        jobs = active_jobs(conn, gpu_only=True)
+    answer = request.form.get("confirm")
+    if jobs and answer not in ("hold", "cancel"):
+        return render_template("gpu/release_confirm.html", jobs=jobs)
+    if jobs and answer == "cancel":
+        try:
+            manager().post("/release", {"hold": True})
+        except ManagerUnavailable as exc:
+            flash(str(exc), "error")
+            return redirect(url_for("dashboard.dashboard"), 303)
+        flash("Releasing; these jobs are held until you cancel or run them", "ok")
+        return redirect(url_for("catalog.active", ids=",".join(str(j.id) for j in jobs)), 303)
+    hold = bool(jobs)
+    done = (f"Release now: releasing; {len(jobs)} job(s) held until Run now, Choose a card or new work"
+            if hold else "Release now: releasing at the next tick")
+    return _button("/release", done, {"hold": hold})
 
 
-def _button(path: str, done: str) -> Response:
+def _button(path: str, done: str, body: dict | None = None) -> Response:
     try:
-        manager().post(path)
+        manager().post(path, body)
         flash(done, "ok")
     except ManagerUnavailable as exc:
         flash(str(exc), "error")

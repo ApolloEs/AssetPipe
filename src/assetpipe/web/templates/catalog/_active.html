@@ -1,0 +1,40 @@
+{# Jobs in progress, with tick boxes and one Cancel button. Used by the catalog and /catalog/active. #}
+{% from "_macros.html" import badge, when %}
+
+{% macro active_list(jobs, back) -%}
+{% if jobs %}
+<form method="post" action="{{ url_for('catalog.cancel') }}" class="active-jobs">
+  <input type="hidden" name="next" value="{{ back }}">
+  <div class="table-scroll"><table>
+    <thead><tr><th><span class="visually-hidden">Choose</span></th><th>Prompt</th><th>Status</th><th>Now</th><th>GPU</th><th>Since</th></tr></thead>
+    <tbody>
+    {% for j in jobs %}
+      <tr>
+        <td><input type="checkbox" name="job_id" value="{{ j.id }}" aria-label="Choose {{ j.prompt | truncate(40) }}"></td>
+        <td><a href="{{ url_for('catalog.job', job_id=j.id) }}">{{ j.prompt | truncate(70) }}</a>
+          <span class="muted">· {{ j.provider }}</span></td>
+        <td>{{ badge(j.status) }}{% for p in j.parts %} {{ badge(p) }}{% endfor %}</td>
+        <td>{% if j.stage %}{{ j.stage }} <span class="muted">({{ j.task_status }})</span>
+            {% elif j.status == 'CONCEPT_REVIEW' %}at the concept gate
+            {% elif 'ASSET_REVIEW' in j.parts %}at the asset gate
+            {% else %}<span class="muted">–</span>{% endif %}</td>
+        <td>{% if j.on_gpu %}<span class="badge badge-attention">running</span>
+            {% elif j.held %}<span class="badge">held</span>
+            {% elif j.waits_for_gpu %}<span class="badge">waiting</span>
+            {% else %}<span class="muted">–</span>{% endif %}</td>
+        <td>{{ when(j.created_at) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <label class="field">Reason <span class="hint">optional, shown on each job's page</span>
+    <input type="text" name="reason" maxlength="500">
+  </label>
+  <div class="actions">
+    <button class="danger" onclick="return confirm('Cancel the ticked jobs? Their running work stops and nothing more is made for them.')">Cancel ticked jobs</button>
+  </div>
+</form>
+{% else %}
+<p class="empty">Nothing in progress.</p>
+{% endif %}
+{%- endmacro %}

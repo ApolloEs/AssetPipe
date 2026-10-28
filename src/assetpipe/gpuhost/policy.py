@@ -14,6 +14,10 @@ The phases (decision 0007):
   GPU_GATE_GRACE_MINUTES when only gates wait (a reviewer may be about to send
   more work), or Release now; then back to collecting.
 
+A Release now confirmed while jobs use or wait for the GPU holds them back:
+they count as `held`, and rent nothing by themselves. Run now, Choose a card,
+or new GPU work (a new prompt, a gate accept) rents, and they run on it.
+
 Caps are optional and unset by default. When one is set and reached, automatic
 renting stops and the reason says so; Run now and Choose a card go past it.
 """
@@ -33,7 +37,8 @@ class Demand:
 
     waiting: int  # jobs with a GPU task queued or running
     at_gate: int = 0  # jobs whose next GPU task waits on a reviewer
-    oldest_wait: timedelta | None = None  # how long the oldest queued GPU task has waited
+    oldest_wait: timedelta | None = None  # how long the oldest queued GPU task has waited (held ones aside)
+    held: int = 0  # of `waiting`, jobs held back by a release: they run on the next GPU, but rent none
 
 
 @dataclass(frozen=True)
@@ -92,13 +97,18 @@ def decide(
 def _collecting(demand: Demand, rules: Rules, spent_today: float, run_now: bool) -> Decision:
     if run_now:
         return Decision(RENT, "Run now was pressed", started_by="run_now")
-    count = f"{demand.waiting} of {rules.batch_start} waiting"
-    if demand.waiting == 0:
-        return Decision(COLLECT, "nothing waits for the GPU")
+    # Held jobs (a release held them back) run on the next GPU but rent none
+    fresh = demand.waiting - demand.held
+    held = (f"; {demand.held} held since Release now (Run now, Choose a card or new work rents)"
+            if demand.held else "")
+    count = f"{fresh} of {rules.batch_start} waiting{held}"
+    if fresh == 0:
+        return Decision(COLLECT, f"{demand.held} job(s) held since Release now: Run now, Choose a card "
+                                 "or new work rents" if demand.held else "nothing waits for the GPU")
     if rules.daily_budget_usd is not None and spent_today >= rules.daily_budget_usd:
         return Decision(COLLECT, f"{count}, but today's GPU spend ${spent_today:.2f} reached "
                                  f"GPU_DAILY_BUDGET_USD (${rules.daily_budget_usd:.2f}): Run now rents anyway")
-    if demand.waiting >= rules.batch_start:
+    if fresh >= rules.batch_start:
         return Decision(RENT, f"{count}: renting", started_by="auto")
     if (rules.batch_max_wait_minutes is not None and demand.oldest_wait is not None
             and demand.oldest_wait >= timedelta(minutes=rules.batch_max_wait_minutes)):

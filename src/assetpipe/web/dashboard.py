@@ -23,6 +23,7 @@ from sqlalchemy import Connection, text
 from assetpipe.contract import CONTRACT_VERSION
 from assetpipe.gpuhost.sessions import (
     fast_path_stats,
+    hold_since,
     open_session,
     read_demand,
     recent_sessions,
@@ -92,7 +93,7 @@ def _gpu(conn: Connection, settings) -> dict[str, Any]:
     return {
         "state": state, "unavailable": unavailable, "session": session, "now": now,
         "up": None if session is None or session.contract_at is None else now - session.contract_at,
-        "idle": idle, "demand": read_demand(conn), "spent_today": spent_today(conn),
+        "idle": idle, "demand": read_demand(conn, hold_since(conn)), "spent_today": spent_today(conn),
         "fast_path": fast_path_stats(conn), "recent": recent_sessions(conn, 5),
         # The manager's own rules when it answers: it is the one that applies them
         "batch_start": (state or {}).get("rules", {}).get("batch_start", settings.gpu_batch_start),
