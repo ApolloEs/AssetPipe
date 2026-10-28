@@ -99,7 +99,12 @@ a while. Nobody has to type a rental command.
 5. **The dashboard's buttons.** **Run now** rents straight away, whatever the count.
    **Choose a card** lists live offers and rents your pick in one request, falling
    back to the same card within 5% if someone took it first. **Release now**
-   releases.
+   releases. If jobs are using or waiting for the GPU, it asks first. Those jobs
+   are then held: they rent no new GPU by themselves, and run on the next one,
+   when you press Run now or Choose a card, or new work arrives.
+7. **Cancelling.** The catalog lists every job in progress, at any step. Tick
+   jobs to cancel them, with an optional reason; each job page has a Cancel
+   button too. A cancelled job's running work stops at once.
 6. Stopping the manager (`docker compose stop gpu-manager`, or `down`) destroys
    what it rented. When it starts, it adopts an instance it rented before, and
    destroys any other.

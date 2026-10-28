@@ -110,6 +110,44 @@ nothing. vast.ai answers a bad key with 404 `auth_error`, not 401, and that is
 handled. The checks also caught an `HF_TOKEN` that Hugging Face had started
 refusing (401) before anything was rented.
 
+## Releasing while jobs are active (28 Oct, migration 0008)
+
+On 27 Oct a Release now during work sent the interrupted task back to the
+queue. With `GPU_BATCH_START=1` it rented a new GPU on the very next tick, and
+that rental then failed to boot ($0.20).
+
+- **Release now asks first** when jobs use or wait for the GPU. It lists them
+  and offers two choices: **Release, keep them waiting** and **Release and
+  choose jobs to cancel**.
+- **Both choices hold the jobs back.** The release is recorded with
+  `gpu_sessions.holds_waiting_work`. Until a GPU is rented again, a job whose
+  waiting GPU tasks are all older than that release is held: it runs on the
+  next GPU but rents none by itself. What does rent:
+  - Run now or Choose a card;
+  - new GPU work: a new prompt, or a gate accept on a held job, which makes a
+    new task.
+
+  A rental attempt that never got a contract does not end the hold.
+- **Cancelling, from the catalog.** Its In progress list shows every
+  unfinished job: where it is, and whether it is running on the GPU, waiting
+  for it, or held. Ticked jobs are cancelled with an optional reason. The job
+  page has its own Cancel button.
+  - The job and its unfinished parts become `KILLED`, and its queued and
+    leased tasks `cancelled`.
+  - A running stage loses its lease: its next heartbeat fails. Blender is
+    killed, a call to the GPU server is discarded when it returns, and
+    `complete()` writes nothing.
+
+Checked on vast.ai ($0.25):
+- With a concept running on a 3090, Release now asked first and listed 1
+  running and 1 queued.
+- With keep waiting chosen, nothing was rented for 2 minutes, and the panel
+  showed "2 held".
+- A new prompt rented an A10. The two held jobs ran on it first, then the new
+  one.
+- All three were cancelled from the In progress list, and the GPU released;
+  vast.ai then listed nothing.
+
 ## Consequences
 
 - The `gpu-tunnel` service, `gpu/tunnel.sh` and `.gpu/ssh_key` are gone. The
