@@ -15,12 +15,14 @@ The write is guarded twice:
 
 from __future__ import annotations
 
+import json
 import logging
 
 from sqlalchemy import Connection, text
 
 from assetpipe.classifier.base import Classifier, ClassifierError
 from assetpipe.contract.profile import list_profiles
+from assetpipe.costs.prices import api_call_cost
 from assetpipe.queue.tasks import Outcome
 from assetpipe.worker.stage import Stage, StageContext
 
@@ -42,10 +44,14 @@ def make_classify_stage(classifier: Classifier) -> Stage:
             suggestion = classifier.classify(job.prompt, profiles)
         except ClassifierError as exc:
             log.warning("job %s: %s could not classify: %s", ctx.lease.job_id, classifier.version, exc)
-            suggestion, billed = None, exc.billed
+            suggestion, billed, usage = None, exc.billed, exc.usage
         else:
-            billed = True
+            billed, usage = True, suggestion.usage
         ctx.check()
+        # Priced now, from today's prices: a later price change never rewrites it
+        cost_usd, detail = (
+            api_call_cost(usage.model, usage.input_tokens, usage.output_tokens) if usage else (None, None)
+        )
 
         values = {
             "status": "ok" if suggestion else "failed",
@@ -81,14 +87,17 @@ def make_classify_stage(classifier: Classifier) -> Stage:
                 conn.execute(
                     text(
                         """
-                        INSERT INTO cost_events (job_id, task_id, provider, kind, quantity)
-                        VALUES (:job_id, :task_id, :provider, 'api_call', 1)
+                        INSERT INTO cost_events (job_id, task_id, provider, kind, quantity, cost_usd, detail)
+                        VALUES (:job_id, :task_id, :provider, 'api_call', 1, :cost_usd, CAST(:detail AS jsonb))
                         """
                     ),
                     {
                         "job_id": ctx.lease.job_id,
                         "task_id": ctx.lease.task_id,
                         "provider": classifier.billed_as,
+                        # NULL when the reply reported no tokens or the model has no price
+                        "cost_usd": cost_usd,
+                        "detail": json.dumps(detail) if detail else None,
                     },
                 )
 

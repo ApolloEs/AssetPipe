@@ -22,16 +22,25 @@ MODES = ("single", "kit")
 MAX_REASON = 300
 
 
+@dataclass(frozen=True)
+class Usage:
+    """What a paid call used, as the API reported it: priced from prices.yaml."""
+    model: str
+    input_tokens: int
+    output_tokens: int
+
+
 class ClassifierError(Exception):
     """No usable suggestion. The job records classifier_status = 'failed'.
 
     billed: the call reached a paid API and was charged, even though its
-    answer could not be used.
+    answer could not be used. usage: what it used, when the reply said.
     """
 
-    def __init__(self, message: str, *, billed: bool = False) -> None:
+    def __init__(self, message: str, *, billed: bool = False, usage: Usage | None = None) -> None:
         super().__init__(message)
         self.billed = billed
+        self.usage = usage
 
 
 @dataclass(frozen=True)
@@ -39,6 +48,7 @@ class Suggestion:
     mode: str
     profile: str
     reason: str
+    usage: Usage | None = None  # None: a free classifier
 
 
 class Classifier(Protocol):

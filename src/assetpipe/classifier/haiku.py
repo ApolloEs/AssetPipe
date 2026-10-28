@@ -10,13 +10,14 @@ The client is injected, so tests pass a fake and never reach the network.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Sequence
 from typing import Any
 
 import anthropic
 
-from assetpipe.classifier.base import MODES, ClassifierError, Suggestion, checked
+from assetpipe.classifier.base import MODES, ClassifierError, Suggestion, Usage, checked
 from assetpipe.contract.profile import Profile
 
 # Bump on any edit to SYSTEM or the request, so agreement is counted per prompt
@@ -99,9 +100,22 @@ class HaikuClassifier:
         except anthropic.APIConnectionError as exc:  # includes timeouts
             raise ClassifierError(f"the API is unreachable: {exc}") from exc
 
-        if response.stop_reason != "end_turn":
-            raise ClassifierError(f"the reply stopped early: {response.stop_reason}", billed=True)
-        text = next((b.text for b in response.content if b.type == "text"), None)
-        if text is None:
-            raise ClassifierError("the reply has no text", billed=True)
-        return parse_reply(text, profiles)
+        usage = _usage(self.model, response)
+        try:
+            if response.stop_reason != "end_turn":
+                raise ClassifierError(f"the reply stopped early: {response.stop_reason}", billed=True)
+            text = next((b.text for b in response.content if b.type == "text"), None)
+            if text is None:
+                raise ClassifierError("the reply has no text", billed=True)
+            return dataclasses.replace(parse_reply(text, profiles), usage=usage)
+        except ClassifierError as exc:
+            exc.usage = usage  # charged even though unusable
+            raise
+
+
+def _usage(model: str, response: Any) -> Usage | None:
+    """The tokens the reply reports, or None if it reports none (the call is then unpriced)."""
+    try:
+        return Usage(model, int(response.usage.input_tokens), int(response.usage.output_tokens))
+    except (AttributeError, TypeError, ValueError):
+        return None

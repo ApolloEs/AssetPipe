@@ -21,6 +21,7 @@ from collections.abc import Mapping
 
 from sqlalchemy import Connection, text
 
+from assetpipe.costs.gpu import record_gpu_seconds
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import Outcome
 from assetpipe.stages import provider_for
@@ -98,8 +99,8 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
                     "id": ctx.lease.job_id,
                 },
             )
-            # The generation happened either way, so its cost is recorded either way.
-            # cost_usd stays NULL until providers report prices.
+            # The generation happened either way, so its cost is recorded either
+            # way: the image count, and the GPU time with its dollars.
             conn.execute(
                 text(
                     """
@@ -113,6 +114,10 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
                     "provider": job.provider,
                     "quantity": len(images),
                 },
+            )
+            record_gpu_seconds(
+                conn, job_id=ctx.lease.job_id, task_id=ctx.lease.task_id, provider=job.provider,
+                seconds=sum(image.gpu_seconds for image in images),
             )
 
         return Outcome(apply=apply)

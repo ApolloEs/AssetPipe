@@ -57,6 +57,10 @@ GONE_SHOWN = timedelta(seconds=60)  # a vanished offer stays listed, marked gone
 AUTO_CANDIDATES = 3  # an automatic rent tries this many offers before giving up
 AUTO_RETRY = timedelta(seconds=30)  # then waits this long before searching again
 MAX_FAILED_IN_A_ROW = 2  # then automatic renting stops until a button is pressed
+# vast.ai bills in arrears: after a session closes its credit is read again this
+# often, for this long, until another session is requested (decision 0009)
+SETTLE_EVERY = timedelta(minutes=1)
+SETTLE_WINDOW = timedelta(minutes=30)
 
 
 def utcnow() -> datetime:
@@ -120,6 +124,7 @@ class Manager:
         self.lock = threading.RLock()  # the loop and the fast path never act on a session at once
         self.offers_lock = threading.Lock()  # the offer cache, read by the API while the loop boots
         self.next_auto_at: datetime | None = None  # after an automatic rent found nothing, wait
+        self.settle_at: datetime | None = None  # the last credit re-read for a closed session
         self.run_now = threading.Event()
         self.release_now = threading.Event()
         self.release_holds = False  # with release_now: the waiting work must not rent again by itself
@@ -289,6 +294,7 @@ class Manager:
                 decision = self._limit_auto(decision, now)
             self.decision = decision
             if row is None:
+                self.settle_credit(now)
                 self.release_now.clear()
                 self.run_now.clear()  # used now, or refused with the reason shown
                 if decision.action == RENT:
@@ -542,6 +548,21 @@ class Manager:
             return all(int(i["id"]) != instance_id for i in self.vast.instances())
         except VastError:
             return False
+
+    def settle_credit(self, now: datetime) -> None:
+        """Lower the last session's credit_after as its late charges land. Only lower:
+        a rise is a top-up, not a refund of the session."""
+        if self.settle_at is not None and now - self.settle_at < SETTLE_EVERY:
+            return
+        self.settle_at = now
+        row = self.store.settling(SETTLE_WINDOW)
+        if row is None:
+            return
+        credit = self._credit()
+        if credit is not None and credit < float(row.credit_after):
+            log.info("session %s: credit settled at $%.4f (was $%.4f at release)",
+                     row.id, credit, float(row.credit_after))
+            self.store.update(row.id, credit_after=credit)
 
     def _credit(self) -> float | None:
         try:

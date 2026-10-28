@@ -13,6 +13,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, Row, text
 
+from assetpipe.costs.report import charged_today
 from assetpipe.gpuhost.policy import OPEN, Demand, Session
 from assetpipe.providers import GPU_PROVIDERS
 from assetpipe.queue.tasks import PROVIDER_STAGES
@@ -138,23 +139,26 @@ def close_session(conn: Connection, session_id: UUID, state: str, reason: str, *
 
 
 def spent_today(conn: Connection) -> float:
-    """Today's GPU spend from $/h and the time each session was up (UTC day).
+    """Today's GPU spend (UTC day), for GPU_DAILY_BUDGET_USD: what vast.ai charged
+    for sessions that ended, $/h for the time of the rest (costs.report)."""
+    return charged_today(conn)[0]
 
-    An estimate: data and storage charges are not in it (step 3 reconciles
-    with vast.ai's credit). Enough for GPU_DAILY_BUDGET_USD.
-    """
-    return float(conn.execute(
+
+def settling_session(conn: Connection, window: timedelta) -> Row | None:
+    """The latest session, if it closed within `window` with a credit read: vast.ai
+    bills in arrears, so its last charges can land after it closed. Once another
+    session is requested, a later charge could be either's, and settling stops."""
+    return conn.execute(
         text(
             """
-            SELECT coalesce(sum(dph * extract(epoch FROM
-                       least(coalesce(ended_at, now()), now())
-                       - greatest(contract_at, date_trunc('day', now()))) / 3600), 0)
-            FROM gpu_sessions
-            WHERE contract_at IS NOT NULL AND dph IS NOT NULL
-              AND coalesce(ended_at, now()) > date_trunc('day', now())
+            SELECT s.id, s.ended_at, s.credit_after FROM gpu_sessions s
+            WHERE s.ended_at > now() - :window AND s.contract_at IS NOT NULL
+              AND s.credit_after IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM gpu_sessions o WHERE o.requested_at > s.requested_at)
             """
-        )
-    ).scalar_one())
+        ),
+        {"window": window},
+    ).one_or_none()
 
 
 def fast_path_stats(conn: Connection, days: int = 30) -> Mapping[str, Any]:
@@ -176,13 +180,6 @@ def fast_path_stats(conn: Connection, days: int = 30) -> Mapping[str, Any]:
     ).one()
     return {"median_seconds": row.median_seconds, "picks": row.picks,
             "attempts": row.attempts, "gone": row.gone}
-
-
-def recent_sessions(conn: Connection, limit: int = 10) -> list[Row]:
-    return list(conn.execute(
-        text(f"SELECT {SESSION_COLUMNS} FROM gpu_sessions ORDER BY requested_at DESC LIMIT :limit"),
-        {"limit": limit},
-    ))
 
 
 class Store:
@@ -221,3 +218,7 @@ class Store:
     def spent_today(self) -> float:
         with self.engine.connect() as conn:
             return spent_today(conn)
+
+    def settling(self, window: timedelta) -> Row | None:
+        with self.engine.connect() as conn:
+            return settling_session(conn, window)

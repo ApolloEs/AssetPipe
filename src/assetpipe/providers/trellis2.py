@@ -8,6 +8,8 @@ workdir, and maps failures onto the provider errors the queue understands.
 
     GET  /health    the models' exact revisions, free VRAM
     POST /concepts  {prompt, n, seed}          -> {images: [{seed, png}], seconds, versions}
+    POST /edit      {image, instruction, prompt, n, seed}   -> the same
+    POST /views     {image, prompt, views, seed}             -> the same, each image with its view
     POST /mesh      {image, seed, target_triangles, pipeline_type}
                                                -> GLB bytes; X-GPU-Seconds, X-Versions headers
 
@@ -105,6 +107,11 @@ class Trellis2Provider:
             raise ProviderError("the GPU server's image reply is missing images or versions") from None
         if len(images) != n:
             raise ProviderError(f"asked for {n} images, the GPU server returned {len(images)}")
+        try:
+            # One request drew them all: each image carries an equal share of its GPU time
+            share = max(float(reply.get("seconds") or 0), 0.0) / max(n, 1)
+        except (TypeError, ValueError):
+            raise ProviderError("the GPU server's image reply has a malformed seconds") from None
         out_dir.mkdir(parents=True, exist_ok=True)
         saved = []
         for i, image in enumerate(images):
@@ -112,7 +119,7 @@ class Trellis2Provider:
             path = out_dir / f"{prefix}-{view or i}.png"
             try:
                 path.write_bytes(base64.b64decode(image["png"], validate=True))
-                saved.append(ConceptImage(path=path, seed=int(image["seed"]), view=view))
+                saved.append(ConceptImage(path=path, seed=int(image["seed"]), view=view, gpu_seconds=share))
             except (KeyError, ValueError, TypeError):
                 raise ProviderError(f"image {i} in the GPU server's reply is not a valid image") from None
         return saved

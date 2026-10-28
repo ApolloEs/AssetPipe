@@ -282,8 +282,10 @@ def test_cost_totals(engine: Engine, client, job_id: UUID, part_job_id: UUID) ->
         )
 
     cost = section(page(client), "cost-h")
-    assert "GPU-seconds: <strong>12.5</strong>" in cost
-    assert "concept images: <strong>4</strong>" in cost
+    # Recorded outside any task: still counted, under no stage
+    assert '<td>(no task)</td>' in cost
+    assert '<td class="num">12.5</td>' in cost  # GPU-seconds
+    assert '<td class="num">4</td>' in cost     # images
 
 
 def test_the_nav_counts_what_waits_at_each_gate(engine: Engine, client, job_id: UUID) -> None:

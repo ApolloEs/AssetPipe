@@ -95,6 +95,13 @@ def test_concepts_are_written_with_their_seeds(provider: Trellis2Provider, gpu: 
     assert gpu.requests == [{"path": "/concepts", "prompt": "a wooden rocking horse", "n": 4, "seed": 100}]
 
 
+def test_one_request_s_gpu_time_is_shared_by_its_images(provider: Trellis2Provider, tmp_path: Path) -> None:
+    concepts = provider.generate_concepts("a teapot", 4, 7, tmp_path / "c")
+    views = provider.generate_views(concepts[0].path, "a teapot", ["back", "side", "top"], 7, tmp_path / "v")
+    assert [image.gpu_seconds for image in concepts] == [pytest.approx(0.8)] * 4  # 3.2 s over four
+    assert sum(image.gpu_seconds for image in views) == pytest.approx(3.2)
+
+
 def test_a_mesh_carries_the_target_the_setting_and_reports_up_and_gpu_time(
     provider: Trellis2Provider, gpu: FakeGpu, tmp_path: Path
 ) -> None:

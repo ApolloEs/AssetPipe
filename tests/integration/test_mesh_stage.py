@@ -88,7 +88,7 @@ def part_row(engine: Engine, part_job_id: UUID):
 def cost_rows(engine: Engine, part_job_id: UUID):
     with engine.connect() as conn:
         return conn.execute(
-            text("SELECT task_id, kind, quantity FROM cost_events WHERE part_job_id = :id"),
+            text("SELECT task_id, kind, quantity, cost_usd, gpu_session_id FROM cost_events WHERE part_job_id = :id"),
             {"id": part_job_id},
         ).all()
 
@@ -139,7 +139,8 @@ def test_gpu_time_is_recorded_even_when_zero(
     run_mesh(engine, settings, provider)
 
     [cost] = cost_rows(engine, part_job_id)
-    assert (cost.task_id, cost.kind, cost.quantity) == (mesh_task, "gpu_seconds", 0)
+    # The fixture runs here: measured, and free, on no GPU session
+    assert tuple(cost) == (mesh_task, "gpu_seconds", 0, 0, None)
 
 
 def test_a_part_rejected_meanwhile_stays_rejected(

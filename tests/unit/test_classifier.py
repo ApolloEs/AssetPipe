@@ -13,7 +13,7 @@ import httpx2
 import pytest
 
 from assetpipe.classifier import build_classifier
-from assetpipe.classifier.base import MAX_REASON, ClassifierError
+from assetpipe.classifier.base import MAX_REASON, ClassifierError, Usage
 from assetpipe.classifier.haiku import HaikuClassifier, system_prompt
 from assetpipe.classifier.keywords import KeywordClassifier
 from assetpipe.config import PROJECT_ROOT, load_settings
@@ -81,7 +81,8 @@ class FakeMessages:
 
 
 def reply(text: str, stop_reason: str = "end_turn") -> SimpleNamespace:
-    return SimpleNamespace(stop_reason=stop_reason, content=[SimpleNamespace(type="text", text=text)])
+    return SimpleNamespace(stop_reason=stop_reason, content=[SimpleNamespace(type="text", text=text)],
+                           usage=SimpleNamespace(input_tokens=480, output_tokens=40))
 
 
 def haiku(answer: Any) -> tuple[HaikuClassifier, FakeMessages]:
@@ -188,3 +189,22 @@ def test_profiles_without_keywords_still_classify() -> None:
     bare = [replace(p, keywords=()) for p in PROFILES]
     assert KeywordClassifier().classify("a pine tree", bare).profile == "prop"
 
+
+
+def test_haiku_reports_the_tokens_it_used() -> None:
+    classifier, _ = haiku(answer())
+    assert classifier.classify("a pine tree", PROFILES).usage == Usage("claude-haiku-5-5", 480, 40)
+
+
+def test_an_unusable_reply_still_reports_its_tokens() -> None:
+    classifier, _ = haiku(reply("not json"))
+    with pytest.raises(ClassifierError) as caught:
+        classifier.classify("a pine tree", PROFILES)
+    assert caught.value.billed and caught.value.usage == Usage("claude-haiku-5-5", 480, 40)
+
+
+def test_a_reply_without_usage_is_unpriced_not_an_error() -> None:
+    bare = answer()
+    del bare.usage
+    classifier, _ = haiku(bare)
+    assert classifier.classify("a pine tree", PROFILES).usage is None

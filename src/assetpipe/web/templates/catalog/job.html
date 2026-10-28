@@ -44,8 +44,15 @@
     <div><dt>Submitted</dt><dd>{{ when(job.created_at) }}</dd></div>
     <div><dt>Last change</dt><dd>{{ when(job.updated_at) }}</dd></div>
     <div><dt>Cost</dt><dd>
-      {% for c in cost %}<span class="cost">{{ c.quantity | thousands }} {{ c.kind | replace('_', ' ') }}{% if c.cost_usd is not none %} (${{ '%.2f' | format(c.cost_usd) }}){% endif %}</span>{% if not loop.last %} · {% endif %}
+      {% set m = money.total %}
+      <strong>{{ m.total | usd }}</strong>{% if not m.known %} <span class="muted">or more</span>{% endif %}
+      <span class="muted">= GPU time {{ m.gpu_direct | usd }} + share of GPU overhead {{ m.overhead | usd }} + API calls {{ m.api | usd }}</span>
+      {% if m.unpriced %}<br><span class="muted">Some of it is unpriced: GPU time with no known session, or a model missing from prices.yaml.</span>{% endif %}
+      {% if m.partial %}<br><span class="muted">Partial: concept images were drawn before their GPU time was recorded.</span>{% endif %}
+      <br>{% for c in cost %}<span class="cost">{{ c.quantity | thousands }} {{ c.kind | replace('_', ' ') }}</span>{% if not loop.last %} · {% endif %}
       {% else %}none recorded{% endfor %}
+      {% for s in sessions %}<br><span class="muted">GPU session: <a href="{{ url_for('dashboard.dashboard') }}#session-{{ s.id }}">{{ s.gpu_name or 'GPU' }}, {{ when(s.requested_at) }}</a>,
+        charged {{ s.charged | usd }}{% if s.credit_charged is none %} (estimated){% endif %} for {{ s.jobs }} job(s)</span>{% endfor %}
     </dd></div>
   </dl>
   {% if job.selected_concept_path %}
@@ -97,6 +104,9 @@
         <div><dt>Size</dt><dd>{{ part.bytes_before | filesize }} → <strong>{{ part.bytes_after | filesize }}</strong></dd></div>
         <div><dt>Licence</dt><dd>{{ part.output_licence }}</dd></div>
         <div><dt>Cataloged</dt><dd>{{ when(part.cataloged_at) }}</dd></div>
+        {% if part.id in money.assets %}{% set pc = money.assets[part.id] %}
+        <div><dt>Cost</dt><dd><strong>{{ pc.total | usd }}</strong>{% if not pc.known %} <span class="muted">or more</span>{% endif %}
+          <span class="muted">(its part, and an equal share of the job's concepts and checks)</span></dd></div>{% endif %}
       </dl>
       <p class="downloads">
         <a href="{{ url_for('files', stored=part.glb_path) }}" download="{{ job.prompt | slug }}.glb">Download GLB</a>

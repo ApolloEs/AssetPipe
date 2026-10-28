@@ -19,6 +19,7 @@ from collections.abc import Mapping
 
 from sqlalchemy import Connection, text
 
+from assetpipe.costs.gpu import record_gpu_seconds
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import Outcome
 from assetpipe.stages import provider_for
@@ -43,11 +44,13 @@ def make_views_stage(providers: Mapping[str, Provider]) -> Stage:
 
         provider = provider_for(providers, job.provider)
         drawn: dict[str, list[dict]] = {}
+        seconds = 0.0
         for i, path in enumerate(pending):
             images = provider.generate_views(
                 ctx.absolute(path), job.prompt, list(VIEWS), seeds[path], ctx.workdir / f"candidate-{i}"
             )
             ctx.check()
+            seconds += sum(image.gpu_seconds for image in images)
             drawn[path] = [{"view": image.view, "path": ctx.relative(image.path), "seed": image.seed}
                            for image in images]
 
@@ -76,6 +79,8 @@ def make_views_stage(providers: Mapping[str, Provider]) -> Stage:
                 {"job_id": ctx.lease.job_id, "task_id": ctx.lease.task_id, "provider": job.provider,
                  "quantity": sum(len(v) for v in drawn.values())},
             )
+            record_gpu_seconds(conn, job_id=ctx.lease.job_id, task_id=ctx.lease.task_id,
+                               provider=job.provider, seconds=seconds)
 
         return Outcome(apply=apply)
 

@@ -27,6 +27,8 @@ class ConceptImage:
     path: Path
     seed: int # this candidates own seed, so a chosen image can be reproduced
     view: str | None = None  # for generate_views: which side it shows (back, side, top)
+    # This image's share of the GPU time its request took: recorded as a cost event
+    gpu_seconds: float = 0.0
 
 @dataclass(frozen=True)
 class MeshParams:

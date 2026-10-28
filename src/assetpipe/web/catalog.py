@@ -5,7 +5,7 @@
                            for the GPU, ?ids=… a chosen few (after a release)
     POST /jobs/cancel      cancel the ticked jobs (assetpipe.cancel), optional reason
     GET  /jobs/<id>        one job: what was asked, who decided what, what the
-                           contract measured, what it cost, what shipped
+                           contract measured, what it cost (costs.report), what shipped
 
 The provenance is not copied into the assets row: it is joined from the
 tables that already hold it, so there is one source for each fact.
@@ -22,6 +22,7 @@ from sqlalchemy import Connection, text
 from werkzeug.wrappers import Response
 
 from assetpipe.cancel import ACTIVE, NotCancellable, cancel_job
+from assetpipe.costs.report import asset_costs, job_costs, session_costs
 from assetpipe.gpuhost.sessions import hold_since
 from assetpipe.providers import GPU_PROVIDERS
 from assetpipe.queue.tasks import PROVIDER_STAGES
@@ -131,7 +132,8 @@ def catalog() -> str:
                 """
             )
         ).all()
-    return render_template("catalog/index.html", assets=assets, jobs=jobs)
+        costs = asset_costs(conn, [a.part_job_id for a in assets])
+    return render_template("catalog/index.html", assets=assets, jobs=jobs, costs=costs)
 
 
 @bp.get("/jobs/<uuid:job_id>")
@@ -141,12 +143,15 @@ def job(job_id: UUID) -> str:
         if job is None:
             abort(404)
         parts = _parts(conn, job_id)
+        money = job_costs(conn, [job_id])[job_id]
         return render_template(
             "catalog/job.html",
             job=job,
             cancellable=job.status in ACTIVE,
             decisions=_decisions(conn, job_id),
             cost=_cost(conn, job_id),
+            money=money,
+            sessions=session_costs(conn, money.total.sessions) if money.total.sessions else [],
             parts=parts,
             runs=_runs(conn, [part.id for part in parts]),
             tasks=_tasks(conn, job_id),
@@ -168,7 +173,7 @@ def _decisions(conn: Connection, job_id: UUID) -> list[Any]:
 
 
 def _cost(conn: Connection, job_id: UUID) -> list[Any]:
-    """Quantity per kind. cost_usd stays empty until a provider reports prices."""
+    """What was used, per kind: GPU-seconds, images, API calls (the dollars: costs.report)."""
     return conn.execute(
         text(
             """

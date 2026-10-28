@@ -28,6 +28,8 @@
       <p class="meta">
         <span>{{ a.profile }}</span>
         <span>{{ a.declared_size_meters }} m</span>
+        {% set c = costs.get(a.part_job_id) %}
+        {% if c %}<span title="GPU time {{ c.gpu_direct | usd }} + GPU overhead {{ c.overhead | usd }} + API {{ c.api | usd }}{% if not c.known %}; incomplete{% endif %}">{{ c.total | usd }}{% if not c.known %}+{% endif %}</span>{% endif %}
         {% if a.warnings %}<span class="badge badge-attention" title="Warning clauses that failed">warnings: {{ a.warnings | join(', ') }}</span>{% endif %}
       </p>
       <dl class="before-after">

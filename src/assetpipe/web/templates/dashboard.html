@@ -48,8 +48,8 @@
       {% if gpu.idle is not none %} · idle {{ (gpu.idle.total_seconds() // 60) | int }} min{% endif %}</dd></div>
     <div><dt>Now</dt><dd>{{ s.detail or "–" }}</dd></div>
     {% endif %}
-    <div><dt>Today</dt><dd>${{ "%.2f"|format(gpu.spent_today) }} of GPU time{% if gpu.daily_budget %} of a ${{ "%.2f"|format(gpu.daily_budget) }} cap{% endif %}
-      <span class="muted">(from $/h; data not included)</span></dd></div>
+    <div><dt>Today</dt><dd>{{ gpu.spent_today | usd }} on the GPU{% if gpu.daily_budget %} of a {{ gpu.daily_budget | usd }} cap{% endif %}
+      <span class="muted">({% if gpu.today_estimated %}partly estimated from $/h until each session ends{% else %}as vast.ai charged{% endif %})</span></dd></div>
     <div><dt>Choose a card</dt><dd>
       {% if gpu.fast_path.median_seconds is not none %}click to contract {{ "%.1f"|format(gpu.fast_path.median_seconds) }} s (median of {{ gpu.fast_path.picks }})
       {% else %}<span class="muted">no pick yet</span>{% endif %}
@@ -66,22 +66,7 @@
       <button class="danger" {% if not s or gpu.unavailable %}disabled{% endif %}>Release now</button>
     </form>
   </div>
-  {% if gpu.recent %}
-  <div class="table-scroll"><table>
-    <thead><tr><th>Requested</th><th>Card</th><th>By</th><th>State</th><th>Ended because</th></tr></thead>
-    <tbody>
-    {% for r in gpu.recent %}
-      <tr>
-        <td>{{ when(r.requested_at) }}</td>
-        <td>{{ r.gpu_name or "–" }}{% if r.dph %} · ${{ "%.3f"|format(r.dph) }}/h{% endif %}</td>
-        <td>{{ r.started_by }}</td>
-        <td>{{ badge(r.state) }}</td>
-        <td>{{ r.end_reason or "" }}</td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table></div>
-  {% endif %}
+  <p class="meta"><a href="#sessions-h">Sessions and what each cost</a></p>
 </section>
 {% endif %}
 
@@ -243,11 +228,75 @@
 
 <section class="card" aria-labelledby="cost-h">
   <h2 id="cost-h">Cost</h2>
-  <p class="meta">
-    <span>GPU-seconds: <strong>{{ cost.get('gpu_seconds', 0) | thousands }}</strong></span>
-    <span>concept images: <strong>{{ cost.get('image_generation', 0) | thousands }}</strong></span>
-    <span>API calls: <strong>{{ cost.get('api_call', 0) | thousands }}</strong></span>
-  </p>
+  {% if cost.by_stage %}
+  <div class="table-scroll"><table>
+    <caption>Per stage, all time: what each stage's own work cost</caption>
+    <thead><tr><th>Stage</th><th class="num">GPU time</th><th class="num">GPU-seconds</th><th class="num">API calls</th><th class="num">Images</th><th>Unpriced</th></tr></thead>
+    <tbody>
+    {% for r in cost.by_stage %}
+      <tr>
+        <td>{{ r.stage }}</td>
+        <td class="num">{{ r.gpu_usd | usd if r.gpu_usd is not none else '' }}</td>
+        <td class="num">{{ r.gpu_seconds | thousands if r.gpu_seconds is not none else '' }}</td>
+        <td class="num">{% if r.api_calls %}{{ r.api_usd | usd }} <span class="muted">({{ r.api_calls }})</span>{% endif %}</td>
+        <td class="num">{{ r.images | thousands if r.images is not none else '' }}</td>
+        <td>{% if r.unpriced %}{{ r.unpriced }} event(s){% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="meta"><span>GPU overhead beyond the stages' own time (boot, idle, data, storage), shared among the jobs by their GPU-seconds: <strong>{{ cost.overhead | usd }}</strong></span>
+    {% if cost.unattributed %}<span>sessions that served no job: <strong>{{ cost.unattributed | usd }}</strong></span>{% endif %}
+    <span class="muted">(the last {{ cost.sessions | length }} sessions)</span></p>
+  {% endif %}
+
+  {% if cost.by_day %}
+  <div class="table-scroll"><table>
+    <caption>Per day (UTC), last 14 days</caption>
+    <thead><tr><th>Day</th><th class="num">API calls</th><th class="num">GPU, own time</th><th class="num">GPU, charged</th><th class="num">Total</th></tr></thead>
+    <tbody>
+    {% for d in cost.by_day %}
+      <tr>
+        <td>{{ d.day }}</td>
+        <td class="num">{{ d.api | usd }}</td>
+        <td class="num">{{ d.gpu_direct | usd }}</td>
+        <td class="num">{{ d.gpu_charged | usd }}{% if d.estimated %} <span class="muted">est.</span>{% endif %}</td>
+        <td class="num"><strong>{{ d.total | usd }}</strong></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="empty">Nothing spent yet.</p>
+  {% endif %}
+
+  {% if cost.sessions %}
+  <h3 id="sessions-h">GPU sessions</h3>
+  <p class="muted">Charged: vast.ai's credit before minus after, once a session ends; until then, or when the credit could not be read, the estimate from $/h. Overhead: charged minus the jobs' own GPU time.</p>
+  <div class="table-scroll"><table>
+    <thead><tr><th>Requested</th><th>Card</th><th>By</th><th>State</th><th class="num">Up</th>
+      <th class="num">Estimated</th><th class="num">Charged</th><th class="num">Difference</th>
+      <th class="num">Jobs' GPU time</th><th class="num">Overhead</th><th class="num">Jobs</th><th>Ended because</th></tr></thead>
+    <tbody>
+    {% for r in cost.sessions %}
+      <tr id="session-{{ r.id }}">
+        <td>{{ when(r.requested_at) }}</td>
+        <td>{{ r.gpu_name or "–" }}{% if r.dph %} · {{ r.dph | usd }}/h{% endif %}</td>
+        <td>{{ r.started_by }}</td>
+        <td>{{ badge(r.state) }}</td>
+        <td class="num">{% if r.up %}{{ (r.up.total_seconds() // 60) | int }} min{% else %}–{% endif %}</td>
+        <td class="num">{{ r.estimated | usd }}</td>
+        <td class="num">{% if r.credit_charged is not none %}{{ r.credit_charged | usd }}{% else %}<span class="muted">–</span>{% endif %}</td>
+        <td class="num">{% if r.credit_charged is not none and r.estimated is not none %}{{ (r.credit_charged - r.estimated) | usd }}{% endif %}</td>
+        <td class="num">{{ r.direct | usd }} <span class="muted">({{ r.gpu_seconds | thousands }} s)</span></td>
+        <td class="num">{% if r.attributed %}{{ r.overhead | usd }}{% else %}<span class="muted">unattributed</span>{% endif %}</td>
+        <td class="num">{{ r.jobs }}</td>
+        <td>{{ r.end_reason or "" }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
 </section>
 
 <script type="application/json" id="chart-data">{{ chart_data | tojson }}</script>

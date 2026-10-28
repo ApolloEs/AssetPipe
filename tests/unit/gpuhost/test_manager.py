@@ -103,6 +103,12 @@ class FakeStore:
     def spent_today(self) -> float:
         return 0.0
 
+    def settling(self, window: timedelta) -> Row | None:
+        if not self.rows or self.rows[-1].ended_at is None or self.rows[-1].credit_after is None:
+            return None
+        last = self.rows[-1]  # rows are in the order requested
+        return replace(last) if self.clock() - last.ended_at < window else None
+
 
 class FakeVast:
     """Offers, contracts and instances in memory; `gone` offers are taken by someone else."""
@@ -145,8 +151,10 @@ class FakeVast:
         if self.destroy_works:
             self.listed.pop(instance_id, None)
 
+    credit = 8.0
+
     def user(self):
-        return {"credit": 8.0}
+        return {"credit": self.credit}
 
 
 def offer(id: int, dph: float, gpu: str = "RTX 3090") -> dict:
@@ -422,3 +430,28 @@ def test_a_plain_release_holds_nothing(rig) -> None:
     rig.m.release_now.set()
     rig.m.tick()
     assert rig.store.rows[-1].holds_waiting_work is False
+
+
+def test_the_credit_is_read_again_after_release_as_late_charges_land(rig) -> None:
+    rig.store.demand_now = Demand(1)
+    boot_to_ready(rig)
+    rig.store.demand_now = Demand(0)
+    rig.m.release_now.set()
+    rig.m.tick()
+    while rig.store.open() is not None:
+        rig.m.tick()
+    session = rig.store.rows[-1]
+    assert session.credit_after == 8.0
+
+    rig.vast.credit = 7.93  # vast.ai bills the last minutes after the release
+    rig.clock.advance(minutes=1)
+    rig.m.tick()
+    assert session.credit_after == 7.93
+    rig.vast.credit = 20.0  # a top-up is not a refund
+    rig.clock.advance(minutes=1)
+    rig.m.tick()
+    assert session.credit_after == 7.93
+    rig.vast.credit = 7.5  # past the window, a charge is not this session's to claim
+    rig.clock.advance(minutes=31)
+    rig.m.tick()
+    assert session.credit_after == 7.93

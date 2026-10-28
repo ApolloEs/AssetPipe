@@ -46,12 +46,14 @@ with the gate.
 - **Dashboard** (`/`): what waits at each gate, queue depth per stage, which
   workers are alive, quarantined parts with the clauses that refused them, dead
   tasks with their errors, contract results per clause, classifier agreement
-  (shown from 30 jobs), cost. Refreshes every 15 seconds.
+  (shown from 30 jobs), and dollars per stage, per day and per GPU session.
+  Refreshes every 15 seconds.
 - **Catalog** (`/catalog`): every asset that passed, with a turntable that spins
-  on hover, before/after numbers, and GLB and FBX downloads.
+  on hover, before/after numbers, what it cost, and GLB and FBX downloads.
 - **Job page** (`/jobs/<id>`): one job's whole provenance: prompt, seed,
   provider and model version, every gate decision and its reason, each contract
-  run clause by clause, the tasks and their errors, cost, and the shipped model.
+  run clause by clause, the tasks and their errors, what it and each asset cost,
+  and the shipped model.
 - **New job** (`/jobs/new`): the submission form. The same rules as `POST /assets`;
   a double click or a resubmit returns the job already made.
 - **Concept gate** and **asset gate**: the two human decisions.
@@ -117,6 +119,13 @@ a while. Nobody has to type a rental command.
 6. Stopping the manager (`docker compose stop gpu-manager`, or `down`) destroys
    what it rented. When it starts, it adopts an instance it rented before, and
    destroys any other.
+
+**What it costs (decision 0009).** Each GPU task's dollars are its seconds × the
+session's $/h. A session's charge is vast.ai's credit before minus after. What
+it cost beyond its tasks' own time (boot, download, idle, storage) is shared
+among the jobs it served, by their GPU-seconds. A job's assets add up to the job,
+and a session's jobs to what it was charged. Classifier calls are priced from
+`prices.yaml`; a model missing there shows as unpriced.
 
 Optional caps are unset by default, so no limit is written in code:
 `GPU_MAX_DPH`, `GPU_DAILY_BUDGET_USD` and `GPU_MAX_SESSION_HOURS`.

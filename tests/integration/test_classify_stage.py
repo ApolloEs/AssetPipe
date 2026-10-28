@@ -6,6 +6,7 @@ reaches the network.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Sequence
 from uuid import UUID
 
@@ -13,7 +14,7 @@ import pytest
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import IntegrityError
 
-from assetpipe.classifier.base import ClassifierError, Suggestion
+from assetpipe.classifier.base import ClassifierError, Suggestion, Usage
 from assetpipe.classifier.keywords import KeywordClassifier
 from assetpipe.config import Settings
 from assetpipe.contract.profile import Profile
@@ -109,6 +110,46 @@ def test_a_paid_suggestion_records_its_call(
     run_classify(engine, settings, Paid())
     assert job_row(engine, job_id).classifier_status == "ok"
     assert api_calls(engine, job_id) == [("anthropic", 1)]
+
+
+class Metered(Paid):
+    def __init__(self, model: str, error: ClassifierError | None = None) -> None:
+        super().__init__(error)
+        self.usage = Usage(model, 500, 40)
+
+    def classify(self, prompt: str, profiles: Sequence[Profile]) -> Suggestion:
+        if self.error:
+            self.error.usage = self.usage
+        return dataclasses.replace(super().classify(prompt, profiles), usage=self.usage)
+
+
+def priced_call(engine: Engine, job_id: UUID):
+    with engine.connect() as conn:
+        return conn.execute(
+            text("SELECT cost_usd, detail FROM cost_events WHERE job_id = :id AND kind = 'api_call'"),
+            {"id": job_id},
+        ).one()
+
+
+@pytest.mark.parametrize("error", [None, ClassifierError("the reply is not JSON", billed=True)])
+def test_a_call_is_priced_from_its_tokens(
+    engine: Engine, settings: Settings, job_id: UUID, error: ClassifierError | None
+) -> None:
+    classify_task(engine, job_id)
+    run_classify(engine, settings, Metered("claude-haiku-5-5", error))
+    call = priced_call(engine, job_id)
+    assert float(call.cost_usd) == pytest.approx((500 * 0.10 + 40 * 0.50) / 1e6)
+    assert call.detail == {"model": "claude-haiku-5-5", "input_tokens": 500, "output_tokens": 40,
+                           "in_per_mtok": 0.10, "out_per_mtok": 0.50}
+
+
+def test_a_model_without_a_price_is_recorded_unpriced(
+    engine: Engine, settings: Settings, job_id: UUID
+) -> None:
+    classify_task(engine, job_id)
+    run_classify(engine, settings, Metered("claude-unlisted"))
+    call = priced_call(engine, job_id)
+    assert call.cost_usd is None and call.detail["input_tokens"] == 500
 
 
 @pytest.mark.parametrize(("billed", "calls"), [(True, [("anthropic", 1)]), (False, [])])

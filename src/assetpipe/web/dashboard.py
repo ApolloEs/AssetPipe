@@ -21,14 +21,8 @@ from flask import Blueprint, render_template
 from sqlalchemy import Connection, text
 
 from assetpipe.contract import CONTRACT_VERSION
-from assetpipe.gpuhost.sessions import (
-    fast_path_stats,
-    hold_since,
-    open_session,
-    read_demand,
-    recent_sessions,
-    spent_today,
-)
+from assetpipe.costs.report import charged_today, cost_by_day, cost_by_stage, session_costs
+from assetpipe.gpuhost.sessions import fast_path_stats, hold_since, open_session, read_demand
 from assetpipe.web import services
 from assetpipe.web.gpu import manager_state
 
@@ -38,6 +32,7 @@ JOB_STATUSES = ("QUEUED", "CONCEPT_REVIEW", "IN_PROGRESS", "DONE", "KILLED", "FA
 STAGES = ("concept", "views", "mesh", "normalize", "validate", "optimize", "catalog")
 RECENT_JOBS = 50
 RECENT_DEAD = 20
+RECENT_SESSIONS = 15
 # Below this many jobs a rate is noise: show the count, withhold the percentage.
 MIN_REPORTED = 30
 
@@ -90,11 +85,13 @@ def _gpu(conn: Connection, settings) -> dict[str, Any]:
     idle = None
     if session is not None and session.state == "ready":
         idle = now - (session.last_busy_at or session.ready_at or now)
+    today, today_estimated = charged_today(conn)
     return {
         "state": state, "unavailable": unavailable, "session": session, "now": now,
         "up": None if session is None or session.contract_at is None else now - session.contract_at,
-        "idle": idle, "demand": read_demand(conn, hold_since(conn)), "spent_today": spent_today(conn),
-        "fast_path": fast_path_stats(conn), "recent": recent_sessions(conn, 5),
+        "idle": idle, "demand": read_demand(conn, hold_since(conn)),
+        "spent_today": today, "today_estimated": today_estimated,
+        "fast_path": fast_path_stats(conn),
         # The manager's own rules when it answers: it is the one that applies them
         "batch_start": (state or {}).get("rules", {}).get("batch_start", settings.gpu_batch_start),
         "daily_budget": ((state or {}).get("caps") or {}).get("daily_budget_usd", settings.gpu_daily_budget_usd),
@@ -291,9 +288,15 @@ def _recent_jobs(conn: Connection) -> list[Any]:
 
 
 def _cost(conn: Connection) -> dict[str, Any]:
-    return dict(
-        conn.execute(text("SELECT kind, sum(quantity) FROM cost_events GROUP BY kind")).all()
-    )
+    """Dollars per stage and per day, and each GPU session against what vast.ai charged."""
+    sessions = session_costs(conn, limit=RECENT_SESSIONS)
+    return {
+        "by_stage": cost_by_stage(conn),
+        "by_day": cost_by_day(conn),
+        "sessions": sessions,
+        "overhead": sum(s.overhead or 0.0 for s in sessions if s.attributed),
+        "unattributed": sum(s.unattributed for s in sessions),
+    }
 
 
 def _chart_data(queue: list[dict[str, Any]], clauses: list[dict[str, Any]]) -> dict[str, Any]:

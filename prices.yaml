@@ -1,0 +1,12 @@
+# What a paid API call costs, per model, in US dollars per million tokens.
+# Read when a call is recorded (assetpipe.costs.prices): the dollars are
+# written into the cost event then, so a later price change never rewrites
+# what an earlier call cost. A model missing here is recorded as unpriced,
+# never guessed.
+#
+# Anthropic's list prices (prompts up to 100K tokens; the classifier's are
+# about 500). Checked 29 Oct 2026.
+
+claude-haiku-5-5:
+  input_per_mtok: 0.10
+  output_per_mtok: 0.50

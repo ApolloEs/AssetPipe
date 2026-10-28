@@ -78,8 +78,20 @@ def thousands(n: int | float | None) -> str:
     return f"{n:,.0f}" if float(n).is_integer() else f"{n:,.1f}"
 
 
+def usd(amount: float | None) -> str:
+    """Dollars as a cost reads: $1.24, $0.07, and a tenth of a cent where cents round to nothing."""
+    if amount is None:
+        return "–"
+    sign = "-" if amount < 0 else ""
+    amount = abs(amount)
+    if 0 < amount < 0.01:
+        return f"{sign}${amount:.4f}".rstrip("0")
+    return f"{sign}${amount:,.2f}"
+
+
 FILTERS = {
     "filesize": filesize,
+    "usd": usd,
     "slug": slug,
     "tone": tone,
     "clause_detail": clause_detail,

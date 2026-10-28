@@ -117,13 +117,16 @@ def test_generation_cost_is_recorded(
     run_concept(engine, settings, {"fixture": provider})
 
     with engine.connect() as conn:
-        cost = conn.execute(
-            text("SELECT task_id, provider, kind, quantity FROM cost_events WHERE job_id = :id"),
+        costs = conn.execute(
+            text("SELECT task_id, provider, kind, quantity, cost_usd FROM cost_events "
+                 "WHERE job_id = :id ORDER BY kind"),
             {"id": job_id},
-        ).one()
-    assert (cost.task_id, cost.provider, cost.kind, cost.quantity) == (
-        concept_task, "fixture", "image_generation", 3,
-    )
+        ).all()
+    # The images, and the GPU time that drew them: none here, so free
+    assert [tuple(c) for c in costs] == [
+        (concept_task, "fixture", "gpu_seconds", 0, 0),
+        (concept_task, "fixture", "image_generation", 3, None),
+    ]
 
 
 def test_nothing_runs_past_the_gate(
@@ -150,7 +153,7 @@ def test_a_job_killed_meanwhile_stays_killed(
         costs = conn.execute(
             text("SELECT count(*) FROM cost_events WHERE job_id = :id"), {"id": job_id}
         ).scalar_one()
-    assert costs == 1  # the images were generated, so they were paid for
+    assert costs == 2  # the images were generated, so they and their GPU time were paid for
 
 
 def test_concept_count_respects_the_provider_limit(

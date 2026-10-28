@@ -24,6 +24,7 @@ import trimesh
 from sqlalchemy import Connection, text
 
 from assetpipe.contract.profile import load_profile
+from assetpipe.costs.gpu import record_gpu_seconds
 from assetpipe.providers.base import MeshParams, Provider, ProviderError
 from assetpipe.queue.tasks import Outcome
 from assetpipe.stages import provider_for
@@ -118,21 +119,9 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
                     "id": ctx.lease.part_job_id,
                 },
             )
-            # Recorded even at 0: "measured, and free" differs from "never measured".
-            conn.execute(
-                text(
-                    """
-                    INSERT INTO cost_events (job_id, part_job_id, task_id, provider, kind, quantity)
-                    VALUES (:job_id, :part_job_id, :task_id, :provider, 'gpu_seconds', :seconds)
-                    """
-                ),
-                {
-                    "job_id": ctx.lease.job_id,
-                    "part_job_id": ctx.lease.part_job_id,
-                    "task_id": ctx.lease.task_id,
-                    "provider": part.provider,
-                    "seconds": raw.gpu_seconds,
-                },
+            record_gpu_seconds(
+                conn, job_id=ctx.lease.job_id, part_job_id=ctx.lease.part_job_id,
+                task_id=ctx.lease.task_id, provider=part.provider, seconds=raw.gpu_seconds,
             )
 
         return Outcome(apply=apply)
