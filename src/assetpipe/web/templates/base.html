@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Assetpipe{% endblock %} · Assetpipe</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
+  <script src="{{ url_for('static', filename='theme.js') }}"></script>
   {% block head %}{% endblock %}
 </head>
 <body>
@@ -24,6 +25,7 @@
         {%- if count %} <span class="count" aria-label="{{ count }} waiting">{{ count }}</span>{% endif %}</a>
       {% endfor %}
     </nav>
+    <button type="button" class="theme-toggle" id="theme-toggle">Dark mode</button>
   </header>
 
   <main>

@@ -35,6 +35,10 @@
   }
 
   function draw() {
+    for (const id of ["queue-chart", "clause-chart"]) {
+      const old = document.getElementById(id) && Chart.getChart(id);
+      if (old) old.destroy();
+    }
     const source = document.getElementById("chart-data");
     if (!source || typeof Chart === "undefined") return;
     const data = JSON.parse(source.textContent);
@@ -74,5 +78,6 @@
   }
 
   draw();
+  document.addEventListener("themechange", draw);
   scheduleRefresh();
 })();
