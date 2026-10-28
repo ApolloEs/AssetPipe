@@ -35,7 +35,7 @@ from assetpipe.web.gpu import manager_state
 bp = Blueprint("dashboard", __name__)
 
 JOB_STATUSES = ("QUEUED", "CONCEPT_REVIEW", "IN_PROGRESS", "DONE", "KILLED", "FAILED")
-STAGES = ("concept", "mesh", "normalize", "validate", "optimize", "catalog")
+STAGES = ("concept", "views", "mesh", "normalize", "validate", "optimize", "catalog")
 RECENT_JOBS = 50
 RECENT_DEAD = 20
 # Below this many jobs a rate is noise: show the count, withhold the percentage.

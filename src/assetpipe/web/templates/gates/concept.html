@@ -1,13 +1,24 @@
 {% extends "base.html" %}
+{% from "_macros.html" import when %}
 {% block title %}Concept gate{% endblock %}
+
+{% block head %}
+{% if pending.values() | select | list %}
+{# Other views are being drawn: look again shortly #}
+<meta http-equiv="refresh" content="15">
+{% endif %}
+{% endblock %}
 
 {% block content %}
 <h1>Concept gate</h1>
-<p class="lead">Pick the image a mesh should be made from, confirm the mode and the profile, or send the job back.</p>
+<p class="lead">Pick the image a mesh should be made from, confirm the mode and the profile, or send the job back.
+  The mesh is built from this one image: what it hides (a leg behind the body) is guessed, so check every part shows.</p>
 
 {% for job in jobs %}
 {% set mode_pick = preselected(job.requested_mode, job.suggested_mode) %}
 {% set profile_pick = preselected(job.requested_profile, job.suggested_profile) %}
+{% set editing = can_edit(job.provider) %}
+{% set d = last[job.id] %}
 <article class="card">
   <header class="card-head">
     <h2>{{ job.prompt }}</h2>
@@ -16,17 +27,45 @@
       <span>requested: {{ job.requested_mode }}, {{ job.requested_profile or "no profile" }}</span>
       <span class="mono">{{ job.id }}</span>
     </p>
+    {% if d %}
+    <p class="history">This round follows
+      {% if d.subject.edit %}an edit of {% if d.subject.edit['from'] %}<a href="{{ url_for('files', stored=d.subject.edit['from']) }}">an earlier image</a>{% endif %}:
+        <q>{{ d.subject.edit.instruction }}</q>
+      {% elif d.subject.back_to_concept %}the asset gate sending it back{% if d.reason %}: <q>{{ d.reason }}</q>{% endif %}
+      {% else %}a regenerate{% if d.reason %}: <q>{{ d.reason }}</q>{% endif %}
+        {% if d.subject.prompt and d.subject.prompt != job.prompt %} (prompt amended from <q>{{ d.subject.prompt }}</q>){% elif d.gate == 'concept' %} (same prompt, new seed){% endif %}
+      {% endif %}
+      <span class="muted">· {{ when(d.decided_at) }}</span></p>
+    {% endif %}
   </header>
 
   <form method="post" action="{{ url_for('gates.decide_concept', job_id=job.id) }}">
     <fieldset class="candidates">
       <legend>Candidates</legend>
       {% for candidate in job.concept_paths or [] %}
-      <label class="candidate">
-        <input type="radio" name="chosen" value="{{ loop.index0 }}">
-        <img src="{{ url_for('files', stored=candidate.path) }}" alt="Candidate {{ loop.index }}">
-        <span class="mono">seed {{ candidate.seed }}</span>
-      </label>
+      {% set i = loop.index0 %}
+      {% set views = (job.concept_views or {}).get(candidate.path) %}
+      <div class="candidate-group">
+        <label class="candidate">
+          <input type="radio" name="chosen" value="{{ i }}">
+          <img src="{{ url_for('files', stored=candidate.path) }}" alt="Candidate {{ loop.index }}">
+          <span class="mono">seed {{ candidate.seed }}</span>
+        </label>
+        {% if views %}
+          {% for v in views %}
+          <label class="candidate candidate-view">
+            <input type="radio" name="chosen" value="{{ i }}:{{ v.view }}">
+            <img src="{{ url_for('files', stored=v.path) }}" alt="Candidate {{ i + 1 }} from the {{ v.view }}">
+            <span>{{ v.view }}</span>
+          </label>
+          {% endfor %}
+        {% elif views is not none %}
+          <p class="muted">drawing the other views…</p>
+        {% elif editing %}
+          <button type="submit" class="small" formaction="{{ url_for('gates.concept_views', job_id=job.id) }}"
+                  name="candidate" value="{{ i }}">Other views</button>
+        {% endif %}
+      </div>
       {% endfor %}
     </fieldset>
 
@@ -66,15 +105,21 @@
       {% endfor %}
     </fieldset>
 
-    <label class="field">Reason <span class="hint">required unless accepting</span>
+    {% if editing %}
+    <label class="field">Edit the chosen image <span class="hint">what to change, e.g. "all eight legs clearly visible, spread out"; four new candidates are redrawn from it</span>
+      <input type="text" name="instruction" maxlength="500">
+    </label>
+    {% endif %}
+    <label class="field">Reason <span class="hint">required for Regenerate and Kill; recorded, not sent to the generator</span>
       <textarea name="reason" rows="2"></textarea>
     </label>
-    <label class="field">Amended prompt <span class="hint">regenerate only; leave empty to keep it</span>
-      <input type="text" name="prompt" maxlength="2000" placeholder="{{ job.prompt }}">
+    <label class="field">Prompt <span class="hint">what Regenerate draws from: change it to change the images; a new seed alone changes little</span>
+      <input type="text" name="prompt" maxlength="2000" value="{{ job.prompt }}">
     </label>
 
     <div class="actions">
       <button name="decision" value="accept" class="primary">Accept</button>
+      {% if editing %}<button name="decision" value="edit">Edit</button>{% endif %}
       <button name="decision" value="regenerate">Regenerate</button>
       <button name="decision" value="kill" class="danger">Kill job</button>
     </div>

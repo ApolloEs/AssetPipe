@@ -26,12 +26,16 @@ class ProviderUnavailable(ProviderError):
 class ConceptImage:
     path: Path
     seed: int # this candidates own seed, so a chosen image can be reproduced
+    view: str | None = None  # for generate_views: which side it shows (back, side, top)
 
 @dataclass(frozen=True)
 class MeshParams:
     seed: int
     # A hint only, the normalise stage enforces the real budget either way
     target_triangles: int | None = None
+    # The generator's resolution setting for this mesh (e.g. TRELLIS.2's
+    # "1024_cascade" for thin parts); None: the provider's default
+    pipeline_type: str | None = None
 
 @dataclass(frozen=True)
 class RawMesh:
@@ -51,6 +55,9 @@ class ProviderCapabilities:
     # SPDX identifier of the licence the output can ship under ("CC0-1.0").
     # None means unknown, and an unknown licence fails provenance (F1).
     output_licence: str | None = None
+    # Redraws a concept from a reference image (edit_concepts, generate_views):
+    # the concept gate offers Edit and Other views only when it does
+    image_editing: bool = False
 
 @dataclass(frozen=True)
 class HealthStatus:
@@ -65,6 +72,18 @@ class Provider(Protocol):
     def generate_concepts(
         self, prompt: str, n: int, seed: int, out_dir: Path
     ) -> list[ConceptImage]: ...
+
+    def edit_concepts(
+        self, image: Path, instruction: str, prompt: str, n: int, seed: int, out_dir: Path
+    ) -> list[ConceptImage]:
+        """n redraws of `image`, changed as `instruction` says; `prompt` describes the object."""
+        ...
+
+    def generate_views(
+        self, image: Path, prompt: str, views: list[str], seed: int, out_dir: Path
+    ) -> list[ConceptImage]:
+        """`image`'s object from each named side, one image per view, each tagged with it."""
+        ...
 
     def generate_mesh(self, image: Path, params: MeshParams, out_dir: Path) -> RawMesh: ...
 

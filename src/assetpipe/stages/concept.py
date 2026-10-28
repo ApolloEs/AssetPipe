@@ -8,6 +8,10 @@ when a human accepts, so a stage never runs past a human decision.
 A regenerate at the gate must reset the job to QUEUED before enqueueing the
 next concept task: apply only moves a QUEUED job on. Each regenerate also
 shifts the seed (concept_seed), so the new candidates really are new.
+
+When the decision that started the round carries an edit ({"from": image,
+"instruction": ...}), the candidates are redrawn from that image as the
+instruction says (Provider.edit_concepts), not drawn from the prompt alone.
 """
 
 from __future__ import annotations
@@ -45,8 +49,10 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
                     """
                     SELECT j.prompt, j.seed, j.provider,
                            (SELECT count(*) FROM gate_decisions d
-                            WHERE d.job_id = j.id AND d.gate = 'concept'
-                              AND d.decision = 'regenerate') AS regenerations
+                            WHERE d.job_id = j.id AND d.decision = 'regenerate'
+                              AND (d.gate = 'concept' OR d.subject ? 'back_to_concept')) AS regenerations,
+                           (SELECT d.subject -> 'edit' FROM gate_decisions d
+                            WHERE d.job_id = j.id ORDER BY d.decided_at DESC LIMIT 1) AS edit
                     FROM jobs j WHERE j.id = :id
                     """
                 ),
@@ -56,7 +62,15 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
         provider = provider_for(providers, job.provider)
         n = min(count, provider.capabilities().max_concepts)
         seed = concept_seed(job.seed, job.regenerations)
-        images = provider.generate_concepts(job.prompt, n, seed, ctx.workdir)
+        # The decision that started this round asked for an edit of one image
+        # (concept gate Edit, or asset gate Back to the concept gate with an
+        # instruction): redraw that image; otherwise draw from the prompt alone.
+        if job.edit:
+            images = provider.edit_concepts(
+                ctx.absolute(job.edit["from"]), job.edit["instruction"], job.prompt, n, seed, ctx.workdir
+            )
+        else:
+            images = provider.generate_concepts(job.prompt, n, seed, ctx.workdir)
         ctx.check()
 
         candidates = [
@@ -72,6 +86,7 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
                     """
                     UPDATE jobs SET
                         concept_paths = CAST(:candidates AS jsonb),
+                        concept_views = NULL,
                         provider_model_version = :version,
                         status = 'CONCEPT_REVIEW'
                     WHERE id = :id AND status = 'QUEUED'

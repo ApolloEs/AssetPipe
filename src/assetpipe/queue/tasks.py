@@ -80,7 +80,7 @@ _RETURNING = "RETURNING id, stage, job_id, part_job_id, status, last_error"
 
 # The stages that call the job's provider. claim() routes them by provider;
 # a GPU provider's tasks of these stages need its GPU.
-PROVIDER_STAGES = ("concept", "mesh")
+PROVIDER_STAGES = ("concept", "views", "mesh")
 
 
 def _lease_params(lease: Lease) -> dict[str, object]:

@@ -30,6 +30,7 @@ from assetpipe.providers.base import (
     RawMesh,
 )
 
+
 @dataclass(frozen=True)
 class FixtureAsset:
     name: str
@@ -90,6 +91,34 @@ class LocalFixtureProvider:
             concepts.append(ConceptImage(path=target, seed=seed+i))
         return concepts
 
+    def edit_concepts(
+        self, image: Path, instruction: str, prompt: str, n: int, seed: int, out_dir: Path
+    ) -> list[ConceptImage]:
+        """No image model here: the reference comes back unchanged, n times. It is
+        still a fixture image, so the rest of the flow (a mesh from it) works offline."""
+        self._simulate("concept edit")
+        return self._copies(image, [f"edit-{i}" for i in range(n)], seed, out_dir)
+
+    def generate_views(
+        self, image: Path, prompt: str, views: list[str], seed: int, out_dir: Path
+    ) -> list[ConceptImage]:
+        """The reference unchanged, once per view, tagged with it (see edit_concepts)."""
+        self._simulate("view generation")
+        return [
+            ConceptImage(path=c.path, seed=c.seed, view=view)
+            for c, view in zip(self._copies(image, [f"view-{v}" for v in views], seed, out_dir), views, strict=True)
+        ]
+
+    def _copies(self, image: Path, names: list[str], seed: int, out_dir: Path) -> list[ConceptImage]:
+        self._asset_for_image(image)  # only a fixture image can be redrawn
+        out_dir.mkdir(parents=True, exist_ok=True)
+        copies = []
+        for i, name in enumerate(names):
+            target = out_dir / f"{name}.png"
+            shutil.copyfile(image, target)
+            copies.append(ConceptImage(path=target, seed=seed + i))
+        return copies
+
     def generate_mesh(
             self, image: Path, params: MeshParams, out_dir: Path
     ) -> RawMesh:
@@ -116,6 +145,7 @@ class LocalFixtureProvider:
             max_concepts=len(self._assets),
             # Every fixture is CC0 (fixtures/source/LICENCES.md), so its output is too.
             output_licence="CC0-1.0",
+            image_editing=True,  # it hands the reference back: enough to exercise the gates offline
         )
 
     def health(self) -> HealthStatus:

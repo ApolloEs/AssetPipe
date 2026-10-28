@@ -7,9 +7,11 @@
 
 {% block content %}
 <h1>Asset gate</h1>
-<p class="lead">The raw mesh exactly as the generator returned it: unscaled, unrepaired. Judge the shape, not the conventions; normalize fixes those.</p>
+<p class="lead">The raw mesh exactly as the generator returned it: unscaled, unrepaired. Judge the shape, not the conventions; normalize fixes those.
+  Turn it around: what the image hid is guessed.</p>
 
 {% for part in parts %}
+{% set images = images_of(part) %}
 <article class="card">
   <header class="card-head">
     <h2>{{ part.prompt }}</h2>
@@ -26,8 +28,8 @@
                   alt="Raw mesh for {{ part.prompt }}"
                   camera-controls auto-rotate shadow-intensity="1"></model-viewer>
     <figure class="concept">
-      <img src="{{ url_for('files', stored=part.selected_concept_path) }}" alt="Approved concept">
-      <figcaption>Approved concept</figcaption>
+      <img src="{{ url_for('files', stored=part.source_image_path) }}" alt="The image this mesh was made from">
+      <figcaption>Made from {{ images.get(part.source_image_path, 'the approved concept') }}</figcaption>
     </figure>
   </div>
 
@@ -46,12 +48,47 @@
       {% endfor %}
     </fieldset>
 
+    <details class="regenerate-options">
+      <summary>Regenerate from another image, or at a finer resolution</summary>
+      {% if images | length > 1 %}
+      <fieldset class="candidates">
+        <legend>Mesh from</legend>
+        {% for path, label in images.items() %}
+        <label class="candidate">
+          <input type="radio" name="source" value="{{ path }}" {% if path == part.source_image_path %}checked{% endif %}>
+          <img src="{{ url_for('files', stored=path) }}" alt="{{ label }}">
+          <span>{{ label }}{% if path == part.source_image_path %} (this mesh){% endif %}</span>
+        </label>
+        {% endfor %}
+      </fieldset>
+      {% endif %}
+      <label class="field">Resolution <span class="hint">1024_cascade keeps thin parts (ropes, legs, spindles) at 2–6× the GPU time</span>
+        <select name="pipeline_type">
+          <option value="">default</option>
+          {% for kind in pipeline_types %}<option value="{{ kind }}">{{ kind }}</option>{% endfor %}
+        </select>
+      </label>
+    </details>
+
+    <details class="regenerate-options">
+      <summary>Back to the concept gate</summary>
+      {% if can_edit(part.provider) %}
+      <label class="field">Edit this image <span class="hint">what to change, e.g. "longer, thicker rope handles"; leave empty for a fresh round</span>
+        <input type="text" name="instruction" maxlength="500">
+      </label>
+      {% endif %}
+      <label class="field">Prompt <span class="hint">for the new round</span>
+        <input type="text" name="prompt" maxlength="2000" value="{{ part.prompt }}">
+      </label>
+    </details>
+
     <label class="field">Reason <span class="hint">required unless accepting</span>
       <textarea name="reason" rows="2"></textarea>
     </label>
     <div class="actions">
       <button name="decision" value="accept" class="primary">Accept</button>
       <button name="decision" value="regenerate">Regenerate</button>
+      <button name="decision" value="back">Back to the concept gate</button>
       <button name="decision" value="reject" class="danger">Reject and stop</button>
     </div>
   </form>

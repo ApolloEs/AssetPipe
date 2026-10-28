@@ -61,6 +61,12 @@ legend { font-weight: 600; margin-bottom: 8px; }
 .candidate { display: grid; gap: 4px; justify-items: center; cursor: pointer; padding: 8px; border: 2px solid var(--line); border-radius: 8px; }
 .candidate:has(input:checked) { border-color: var(--accent); }
 .candidate img { width: 128px; height: 128px; object-fit: contain; image-rendering: pixelated; }
+.candidate-group { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.candidate-view img { width: 96px; height: 96px; }
+button.small { padding: 4px 10px; font-size: 14px; }
+.history { margin: 0; color: var(--muted); }
+.regenerate-options { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.regenerate-options summary { cursor: pointer; font-weight: 600; }
 .unavailable { color: var(--muted); }
 fieldset.up { gap: 8px 18px; }
 fieldset.up legend { display: grid; gap: 2px; }

@@ -29,7 +29,6 @@ from assetpipe.queue.tasks import Outcome
 from assetpipe.stages import provider_for
 from assetpipe.worker.stage import Stage, StageContext
 
-
 # Headroom over the profile's triangle budget: normalize still trims, so the
 # bake has detail to read, but never cuts tenfold.
 TARGET_SHARE = 1.5
@@ -69,7 +68,11 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
                     SELECT p.source_image_path, j.provider, j.seed, j.profile,
                            (SELECT count(*) FROM gate_decisions d
                             WHERE d.part_job_id = p.id AND d.gate = 'asset'
-                              AND d.decision = 'regenerate') AS regenerations
+                              AND d.decision = 'regenerate') AS regenerations,
+                           -- the resolution an asset-gate regenerate asked for, if any
+                           (SELECT d.subject ->> 'pipeline_type' FROM gate_decisions d
+                            WHERE d.part_job_id = p.id AND d.gate = 'asset'
+                            ORDER BY d.decided_at DESC LIMIT 1) AS pipeline_type
                     FROM part_jobs p JOIN jobs j ON j.id = p.job_id
                     WHERE p.id = :id
                     """
@@ -84,6 +87,7 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
             MeshParams(
                 seed=mesh_seed(part.seed, part.regenerations),
                 target_triangles=round(budget * TARGET_SHARE),
+                pipeline_type=part.pipeline_type,
             ),
             ctx.workdir,
         )

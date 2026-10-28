@@ -26,7 +26,7 @@ def test_first_stop_signal_is_graceful_and_the_second_is_immediate() -> None:
 def test_build_stages_offers_exactly_the_stages_that_exist(tmp_path) -> None:
     stages = build_stages({"fixture": LocalFixtureProvider(tmp_path)}, KeywordClassifier())
     assert set(stages) == {
-        "concept", "classify", "mesh", "normalize", "validate", "optimize", "catalog",
+        "concept", "classify", "views", "mesh", "normalize", "validate", "optimize", "catalog",
     }
     assert all(callable(stage) for stage in stages.values())
 

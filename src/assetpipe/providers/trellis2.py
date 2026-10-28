@@ -80,31 +80,49 @@ class Trellis2Provider:
         if not 1 <= n <= MAX_CONCEPTS:
             raise ValueError(f"n must be 1 to {MAX_CONCEPTS}")
         reply = self._post_json("/concepts", {"prompt": prompt, "n": n, "seed": seed}, CONCEPT_TIMEOUT_SECONDS)
+        return self._save_images(reply, n, out_dir, "concept")
+
+    def edit_concepts(
+        self, image: Path, instruction: str, prompt: str, n: int, seed: int, out_dir: Path
+    ) -> list[ConceptImage]:
+        if not 1 <= n <= MAX_CONCEPTS:
+            raise ValueError(f"n must be 1 to {MAX_CONCEPTS}")
+        body = {"image": _b64(image), "instruction": instruction, "prompt": prompt, "n": n, "seed": seed}
+        return self._save_images(self._post_json("/edit", body, CONCEPT_TIMEOUT_SECONDS), n, out_dir, "edit")
+
+    def generate_views(
+        self, image: Path, prompt: str, views: list[str], seed: int, out_dir: Path
+    ) -> list[ConceptImage]:
+        body = {"image": _b64(image), "prompt": prompt, "views": list(views), "seed": seed}
+        return self._save_images(self._post_json("/views", body, CONCEPT_TIMEOUT_SECONDS), len(views), out_dir, "view")
+
+    def _save_images(self, reply: dict[str, Any], n: int, out_dir: Path, prefix: str) -> list[ConceptImage]:
         try:
             images = reply["images"]
             self._versions = reply["versions"]
             self._remember_licence(reply)
         except (KeyError, TypeError):
-            raise ProviderError("the GPU server's concept reply is missing images or versions") from None
+            raise ProviderError("the GPU server's image reply is missing images or versions") from None
         if len(images) != n:
-            raise ProviderError(f"asked for {n} concepts, the GPU server returned {len(images)}")
+            raise ProviderError(f"asked for {n} images, the GPU server returned {len(images)}")
         out_dir.mkdir(parents=True, exist_ok=True)
-        concepts = []
+        saved = []
         for i, image in enumerate(images):
-            path = out_dir / f"concept-{i}.png"
+            view = image.get("view") if isinstance(image, dict) else None
+            path = out_dir / f"{prefix}-{view or i}.png"
             try:
                 path.write_bytes(base64.b64decode(image["png"], validate=True))
-                concepts.append(ConceptImage(path=path, seed=int(image["seed"])))
+                saved.append(ConceptImage(path=path, seed=int(image["seed"]), view=view))
             except (KeyError, ValueError, TypeError):
-                raise ProviderError(f"concept {i} in the GPU server's reply is not a valid image") from None
-        return concepts
+                raise ProviderError(f"image {i} in the GPU server's reply is not a valid image") from None
+        return saved
 
     def generate_mesh(self, image: Path, params: MeshParams, out_dir: Path) -> RawMesh:
         body = {
-            "image": base64.b64encode(image.read_bytes()).decode("ascii"),
+            "image": _b64(image),
             "seed": params.seed,
             "target_triangles": params.target_triangles,
-            "pipeline_type": self.pipeline_type,
+            "pipeline_type": params.pipeline_type or self.pipeline_type,
         }
         data, headers = self._request("POST", "/mesh", body, MESH_TIMEOUT_SECONDS)
         if data[:4] != b"glTF":
@@ -130,6 +148,7 @@ class Trellis2Provider:
             multi_view_input=False,
             max_concepts=MAX_CONCEPTS,
             output_licence=self._licence(),
+            image_editing=True,  # FLUX.2 [klein] takes reference images (/edit, /views)
         )
 
     def _licence(self) -> str:
@@ -197,6 +216,10 @@ def version_string(versions: dict[str, str], pipeline_type: str) -> str:
     parts = [f"{name}@{versions[name]}" for name in sorted(versions) if name != "template"]
     template = versions.get("template", "?")
     return f"trellis2[{pipeline_type}] " + " ".join(parts) + f" concept-template@{template}"
+
+
+def _b64(path: Path) -> str:
+    return base64.b64encode(path.read_bytes()).decode("ascii")
 
 
 def _json(data: bytes) -> dict[str, Any]:

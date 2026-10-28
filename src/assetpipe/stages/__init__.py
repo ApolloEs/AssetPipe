@@ -29,10 +29,12 @@ def build_stages(providers: Mapping[str, Provider], classifier: Classifier) -> d
     from assetpipe.stages.normalize import normalize
     from assetpipe.stages.optimize import optimize
     from assetpipe.stages.validate import make_validate_stage
+    from assetpipe.stages.views import make_views_stage
 
     return {
         "concept": make_concept_stage(providers),
         "classify": make_classify_stage(classifier),  # text only, beside concept
+        "views": make_views_stage(providers),  # other views of a candidate, at the concept gate
         "mesh": make_mesh_stage(providers),
         "normalize": normalize,  # no provider: from here on the pipeline works on files
         "validate": make_validate_stage(providers),  # only for the output licence

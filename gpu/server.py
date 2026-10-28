@@ -6,10 +6,12 @@ Runs on the rented machine, started by gpu/setup.sh once everything is installed
 
 It listens on the instance's own loopback only. The pipeline's worker reaches
 it through an SSH tunnel, so nothing is exposed and the SSH key is the only
-credential. Standard library HTTP, no framework: three endpoints.
+credential. Standard library HTTP, no framework.
 
     GET  /health    {ready, busy, gpu, vram_free_gb, versions, noncommercial, detail}
     POST /concepts  {prompt, n, seed} -> {images: [{seed, png (base64)}], seconds, versions}
+    POST /edit      {image, instruction, prompt, n, seed} -> the same, redrawn from the image
+    POST /views     {image, prompt, views, seed} -> one image per view (back, side, top), each with its view
     POST /mesh      {image (base64 PNG), seed, target_triangles, pipeline_type}
                     -> GLB bytes, with X-GPU-Seconds and X-Versions headers
 
@@ -57,12 +59,29 @@ TEXTURE_SIZE = 2048
 
 # The concept prompt, wrapped so the image suits image-to-3D: one whole object,
 # nothing cropped, a plain background TRELLIS.2's background remover can cut.
+# TRELLIS.2 builds the mesh from this one image and guesses what it hides, so
+# every part should show: a leg behind the body comes out missing (version 2).
 # Any edit bumps the version: it is part of every job's provenance.
-TEMPLATE_VERSION = "1"
+TEMPLATE_VERSION = "2"
 CONCEPT_TEMPLATE = (
     "{prompt}. A single object, the whole object in view and centred, "
-    "three-quarter view, plain light grey background, soft even studio light, no text"
+    "three-quarter view from slightly above, every part clearly visible and none hidden "
+    "behind another, plain light grey background, soft even studio light, no text"
 )
+# A concept redrawn from a reference image (the gate's Edit): the instruction
+# first, the object's description after it, the same staging as a concept
+EDIT_TEMPLATE = (
+    "{instruction}. Keep everything else about the object the same: {prompt}. "
+    "The whole object in view and centred, every part clearly visible, "
+    "plain light grey background, soft even studio light, no text"
+)
+# The same object from another side (the gate's Other views)
+VIEW_TEMPLATE = (
+    "The same object seen {view}: the same shape, parts, materials and proportions. {prompt}. "
+    "The whole object in view and centred, plain light grey background, soft even studio light, no text"
+)
+VIEWS = {"back": "from behind", "side": "from the side", "top": "from above, looking down"}
+MAX_INSTRUCTION = 500
 
 
 # Installed components whose licence forbids commercial use. While any is
@@ -110,7 +129,38 @@ def parse_concepts(body: Any) -> tuple[str, int, int]:
     return prompt.strip(), n, seed
 
 
-def parse_mesh(body: Any) -> tuple[bytes, int, int, str]:
+def edit_prompt(instruction: str, prompt: str) -> str:
+    return EDIT_TEMPLATE.format(instruction=instruction.strip().rstrip("."), prompt=prompt.strip().rstrip("."))
+
+
+def view_prompt(view: str, prompt: str) -> str:
+    return VIEW_TEMPLATE.format(view=VIEWS[view], prompt=prompt.strip().rstrip("."))
+
+
+def parse_edit(body: Any) -> tuple[bytes, str, str, int, int]:
+    """/edit: a reference image, what to change, the object's description, how many, the seed."""
+    image = _png(body)
+    instruction = body.get("instruction")
+    if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > MAX_INSTRUCTION:
+        raise BadRequest(f"instruction must be text of 1 to {MAX_INSTRUCTION} characters")
+    prompt, n, seed = parse_concepts(body)
+    return image, instruction.strip(), prompt, n, seed
+
+
+def parse_views(body: Any) -> tuple[bytes, str, list[str], int]:
+    """/views: a reference image, the object's description, which views, the seed."""
+    image = _png(body)
+    views, prompt, seed = body.get("views"), body.get("prompt"), body.get("seed")
+    if not isinstance(views, list) or not views or len(views) > len(VIEWS) or any(v not in VIEWS for v in views):
+        raise BadRequest(f"views must be a list of {', '.join(VIEWS)}")
+    if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > MAX_PROMPT:
+        raise BadRequest(f"prompt must be text of 1 to {MAX_PROMPT} characters")
+    if not _whole(seed) or seed < 0:
+        raise BadRequest("seed must be a whole number, 0 or more")
+    return image, prompt.strip(), views, seed
+
+
+def _png(body: Any) -> bytes:
     if not isinstance(body, dict):
         raise BadRequest("body must be a JSON object")
     try:
@@ -119,6 +169,11 @@ def parse_mesh(body: Any) -> tuple[bytes, int, int, str]:
         raise BadRequest("image must be a base64 PNG") from None
     if not image.startswith(b"\x89PNG") or len(image) > MAX_IMAGE_BYTES:
         raise BadRequest(f"image must be a PNG of at most {MAX_IMAGE_BYTES // 2**20} MB")
+    return image
+
+
+def parse_mesh(body: Any) -> tuple[bytes, int, int, str]:
+    image = _png(body)
     seed, target, pipeline_type = body.get("seed"), body.get("target_triangles"), body.get("pipeline_type")
     if not _whole(seed) or seed < 0:
         raise BadRequest("seed must be a whole number, 0 or more")
@@ -174,20 +229,40 @@ class Models:
         self.gpu = torch.cuda.get_device_name(0)
 
     def concepts(self, prompt: str, n: int, seed: int) -> list[dict[str, Any]]:
+        return self._draw([(concept_prompt(prompt), seed + i, {}) for i in range(n)])
+
+    def edit(self, png: bytes, instruction: str, prompt: str, n: int, seed: int) -> list[dict[str, Any]]:
+        """n redraws of the reference image, changed as the instruction says."""
+        reference = self._image(png)
+        return self._draw([(edit_prompt(instruction, prompt), seed + i, {}) for i in range(n)], reference)
+
+    def views(self, png: bytes, prompt: str, views: list[str], seed: int) -> list[dict[str, Any]]:
+        """The reference image's object from each named side, one image per view."""
+        reference = self._image(png)
+        return self._draw([(view_prompt(v, prompt), seed + i, {"view": v}) for i, v in enumerate(views)], reference)
+
+    def _image(self, png: bytes):
+        from PIL import Image
+
+        return Image.open(io.BytesIO(png)).convert("RGB")
+
+    def _draw(self, jobs: list[tuple[str, int, dict]], reference=None) -> list[dict[str, Any]]:
+        """FLUX.2 [klein], one image per (prompt, seed); with a reference image, from it."""
         torch = self.torch
         images = []
-        for i in range(n):
+        for text_prompt, seed, extra in jobs:
             image = self.flux(
-                prompt=concept_prompt(prompt),
+                prompt=text_prompt,
+                **({"image": [reference]} if reference is not None else {}),
                 height=CONCEPT_SIZE,
                 width=CONCEPT_SIZE,
                 guidance_scale=1.0,
                 num_inference_steps=CONCEPT_STEPS,
-                generator=torch.Generator(device="cuda").manual_seed(seed + i),
+                generator=torch.Generator(device="cuda").manual_seed(seed),
             ).images[0]
             buffer = io.BytesIO()
             image.save(buffer, format="PNG")
-            images.append({"seed": seed + i, "png": base64.b64encode(buffer.getvalue()).decode("ascii")})
+            images.append({"seed": seed, "png": base64.b64encode(buffer.getvalue()).decode("ascii"), **extra})
         torch.cuda.empty_cache()
         return images
 
@@ -266,7 +341,8 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
             })
 
         def do_POST(self) -> None:
-            if self.path not in ("/concepts", "/mesh"):
+            parsers = {"/concepts": parse_concepts, "/edit": parse_edit, "/views": parse_views, "/mesh": parse_mesh}
+            if self.path not in parsers:
                 return self._json(404, {"error": "not found"})
             models = state.models
             if models is None:
@@ -274,10 +350,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length) or b"null")
-                if self.path == "/concepts":
-                    request = parse_concepts(body)
-                else:
-                    request = parse_mesh(body)
+                request = parsers[self.path](body)
             except (BadRequest, ValueError) as exc:
                 return self._json(400, {"error": str(exc)})
 
@@ -285,8 +358,9 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                 models.busy = True
                 started = time.monotonic()
                 try:
-                    if self.path == "/concepts":
-                        images = models.concepts(*request)
+                    if self.path != "/mesh":
+                        draw = {"/concepts": models.concepts, "/edit": models.edit, "/views": models.views}
+                        images = draw[self.path](*request)
                         seconds = time.monotonic() - started
                         return self._json(200, {
                             "images": images, "seconds": round(seconds, 2), "versions": models.versions,

@@ -184,7 +184,7 @@ def test_accept_creates_the_part_and_queues_its_mesh(
     decision = one(engine, "SELECT decision, decided_by, confirmed_mode, subject FROM gate_decisions")
     assert (decision.decision, decision.decided_by, decision.confirmed_mode) == ("accept", "user", "single")
     assert decision.subject == {
-        "prompt": PROMPT, "candidates": candidates, "chosen": chosen,
+        "prompt": PROMPT, "candidates": candidates, "views": {}, "chosen": chosen,
         "requested_mode": "single", "requested_profile": "prop",
         "suggestion": {
             "mode": "single", "profile": "foliage", "reason": "tree → foliage",
@@ -329,6 +329,7 @@ def test_asset_accept_queues_normalize(client, engine: Engine, job_id: UUID, ass
         "raw_mesh": "tasks/m/1/raw.glb",
         "raw_tri_count": 121073,
         "provider_up_axis": "+Z",
+        "source": "tasks/c/1/concept-0.png",  # the image this mesh was made from
         "up_axis": "+Z",  # nothing chosen, so the provider's report stands
     }
 

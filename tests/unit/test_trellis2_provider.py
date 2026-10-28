@@ -45,9 +45,13 @@ class FakeGpu:
                     return self._reply(500, {"error": "CUDA out of memory"})
                 if fake.mode == "garbage":
                     return self._raw(200, b"<html>not json</html>", {})
-                if self.path == "/concepts":
-                    images = [{"seed": body["seed"] + i, "png": base64.b64encode(PNG).decode()}
-                              for i in range(body["n"])]
+                if self.path in ("/concepts", "/edit", "/views"):
+                    if self.path == "/views":
+                        images = [{"seed": body["seed"] + i, "png": base64.b64encode(PNG).decode(), "view": v}
+                                  for i, v in enumerate(body["views"])]
+                    else:
+                        images = [{"seed": body["seed"] + i, "png": base64.b64encode(PNG).decode()}
+                                  for i in range(body["n"])]
                     return self._reply(200, {"images": images, "seconds": 3.2, "versions": VERSIONS,
                                              "noncommercial": fake.noncommercial})
                 self._raw(200, GLB, {"X-GPU-Seconds": "41.5", "X-Versions": json.dumps(VERSIONS),
@@ -170,3 +174,28 @@ def test_the_gpu_provider_exists_only_with_a_gpu_url(tmp_path: Path) -> None:
     providers = build_providers(settings)
     assert set(providers) == {"fixture", "trellis2"}
     assert providers["trellis2"].base_url == "http://gpu-tunnel:8100"
+
+
+def test_an_edit_sends_the_reference_and_the_instruction(provider: Trellis2Provider, gpu: FakeGpu, tmp_path: Path) -> None:
+    reference = tmp_path / "chosen.png"
+    reference.write_bytes(PNG)
+    images = provider.edit_concepts(reference, "all eight legs visible", "a spider", 2, 2000, tmp_path / "out")
+    assert [i.seed for i in images] == [2000, 2001] and all(i.view is None for i in images)
+    (sent,) = gpu.requests
+    assert (sent["path"], sent["instruction"], sent["prompt"], sent["n"]) == ("/edit", "all eight legs visible", "a spider", 2)
+    assert base64.b64decode(sent["image"]) == PNG
+
+
+def test_views_come_back_tagged_with_their_side(provider: Trellis2Provider, gpu: FakeGpu, tmp_path: Path) -> None:
+    reference = tmp_path / "chosen.png"
+    reference.write_bytes(PNG)
+    images = provider.generate_views(reference, "a spider", ["back", "top"], 7, tmp_path / "out")
+    assert [(i.view, i.path.name) for i in images] == [("back", "view-back.png"), ("top", "view-top.png")]
+    assert provider.capabilities().image_editing
+
+
+def test_a_mesh_can_ask_for_another_resolution(provider: Trellis2Provider, gpu: FakeGpu, tmp_path: Path) -> None:
+    image = tmp_path / "concept.png"
+    image.write_bytes(PNG)
+    provider.generate_mesh(image, MeshParams(seed=1, pipeline_type="1024_cascade"), tmp_path / "out")
+    assert gpu.requests[-1]["pipeline_type"] == "1024_cascade"

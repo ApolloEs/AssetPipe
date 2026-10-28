@@ -75,3 +75,38 @@ def test_non_commercial_components_are_found_by_package_name() -> None:
     assert [c["name"] for c in found] == ["nvdiffrast", "nvdiffrec_render"]
     assert all("non-commercial" in c["licence"] for c in found)
     assert server.noncommercial_components([FakeDist("torch", "2.6.0")]) == []
+
+
+def test_the_concept_prompt_asks_for_every_part_to_show() -> None:
+    # TRELLIS.2 guesses what the one image hides: a leg behind the body goes missing
+    assert "every part clearly visible and none hidden behind another" in server.concept_prompt("a spider")
+    assert server.TEMPLATE_VERSION == "2"
+
+
+def test_an_edit_puts_the_instruction_first_and_keeps_the_object() -> None:
+    prompt = server.edit_prompt(" show all eight legs. ", "a black spider.")
+    assert prompt.startswith("show all eight legs. Keep everything else about the object the same: a black spider.")
+
+
+def test_a_view_names_its_side() -> None:
+    assert server.view_prompt("back", "a spider").startswith("The same object seen from behind")
+
+
+def test_a_valid_edit_request() -> None:
+    image, instruction, prompt, n, seed = server.parse_edit(
+        {"image": PNG, "instruction": " longer handles ", "prompt": "a crate", "n": 2, "seed": 5})
+    assert image.startswith(b"\x89PNG") and (instruction, prompt, n, seed) == ("longer handles", "a crate", 2, 5)
+
+
+@pytest.mark.parametrize("change", [{"instruction": ""}, {"instruction": "x" * 501}, {"image": "nope!"}, {"n": 9}])
+def test_bad_edit_requests_are_refused(change: dict) -> None:
+    body = {"image": PNG, "instruction": "x", "prompt": "a crate", "n": 1, "seed": 0, **change}
+    with pytest.raises(server.BadRequest):
+        server.parse_edit(body)
+
+
+def test_a_valid_views_request_and_bad_ones() -> None:
+    assert server.parse_views({"image": PNG, "prompt": "a spider", "views": ["back", "top"], "seed": 1})[2] == ["back", "top"]
+    for views in ([], ["under"], ["back", "side", "top", "back"], "back"):
+        with pytest.raises(server.BadRequest):
+            server.parse_views({"image": PNG, "prompt": "a spider", "views": views, "seed": 1})
