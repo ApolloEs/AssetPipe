@@ -153,6 +153,11 @@ The setting a mesh gets is the first of these that names one:
 3. its profile's, `generation: trellis2: pipeline_type` in `profiles/*.yaml`;
 4. `TRELLIS_PIPELINE_TYPE`, `512` by default.
 
+Both profiles use `512` (decision 0010). In the study the finer settings sampled
+4–5× the faces, but the 20k-triangle budget decimated that detail away and the
+meshes fragmented more, at up to 4× the GPU time. If you try a finer setting,
+prefer `1024_cascade`: it was faster than `1024` for the same detail.
+
 The asset gate and the job page show what each mesh was made with: the setting,
 where it came from, how many faces TRELLIS.2 sampled before simplifying, and the
 peak VRAM. `.env.example` lists the signs that call for a finer setting, and the cost.

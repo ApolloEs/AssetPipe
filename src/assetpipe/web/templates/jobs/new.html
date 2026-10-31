@@ -72,7 +72,7 @@
       <label class="field">Seed <span class="hint">optional; chosen at random when empty</span>
         <input type="number" name="seed" min="0" step="1" value="{{ values.seed or '' }}">
       </label>
-      <label class="field">Resolution <span class="hint">TRELLIS.2's; 1024 and 1024_cascade keep thin parts at 2–6× the GPU time</span>
+      <label class="field">Resolution <span class="hint">TRELLIS.2's; finer settings cost up to 4× the GPU time and often fragment under a 20k budget (decision 0010)</span>
         <select name="pipeline_type">
           <option value="">as the profile says</option>
           {% for kind in pipeline_types %}

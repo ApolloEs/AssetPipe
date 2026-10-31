@@ -20,7 +20,9 @@ keywords: [crate, barrel, keg, cannon, chair, stool, bench, table, desk, chest,
            box, cabinet, shelf, lamp, bucket, vase, statue, anvil, sack, cart]
 
 # How each provider is asked to make a prop: the default a job's own setting
-# overrides. TRELLIS.2's resolution: "512", "1024" or "1024_cascade" (decision 0010).
+# overrides. TRELLIS.2 at "512": under this budget the finer settings' detail
+# is decimated away and the mesh fragments, at up to 4x the GPU time
+# (decision 0010). Ask for "1024_cascade" per job or at the asset gate.
 generation:
   trellis2:
     pipeline_type: "512"

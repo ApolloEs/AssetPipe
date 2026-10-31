@@ -26,7 +26,9 @@ relaxed:
   - C4  # winding: single-sided planes have no consistent "outside"
 
 # How each provider is asked to make foliage: the default a job's own setting
-# overrides. TRELLIS.2's resolution: "512", "1024" or "1024_cascade" (decision 0010).
+# overrides. TRELLIS.2 at "512": the fern came out best at it, while the finer
+# settings tore its fronds under this budget (decision 0010). Ask for
+# "1024_cascade" per job or at the asset gate.
 generation:
   trellis2:
     pipeline_type: "512"

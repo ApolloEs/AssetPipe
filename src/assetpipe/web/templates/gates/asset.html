@@ -63,7 +63,7 @@
         {% endfor %}
       </fieldset>
       {% endif %}
-      <label class="field">Resolution <span class="hint">1024 and 1024_cascade keep thin parts (ropes, legs, spindles) at 2–6× the GPU time</span>
+      <label class="field">Resolution <span class="hint">finer sampling at up to 4× the GPU time; under a 20k budget it often fragments (decision 0010). Prefer 1024_cascade over 1024</span>
         <select name="pipeline_type">
           <option value="">as the job or profile says</option>
           {% for kind in pipeline_types %}<option value="{{ kind }}">{{ kind }}</option>{% endfor %}

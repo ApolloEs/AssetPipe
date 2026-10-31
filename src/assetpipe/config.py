@@ -53,8 +53,7 @@ class Settings:
     # the fixture provider exists.
     gpu_url: str | None = None
     # TRELLIS.2's resolution when neither the job nor its profile names one
-    # (generation.py). "512" is fast; "1024" and "1024_cascade" keep finer
-    # detail for 2-6x the GPU time (decision 0010).
+    # (generation.py). Both profiles name "512" (decision 0010).
     trellis_pipeline_type: str = "512"
     # What generated assets ship under (F1), as an SPDX identifier. The
     # generators allow commercial output; this is the owner's choice.
