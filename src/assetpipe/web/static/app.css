@@ -181,6 +181,17 @@ details.run { border: 1px solid var(--line); border-radius: 6px; padding: 8px 12
 details.run summary { cursor: pointer; font-size: 14px; }
 details.run[open] summary { margin-bottom: 8px; }
 
+/* --- study page: one column per variant, scrolling sideways when narrow --- */
+.study-cells { display: grid; grid-template-columns: repeat(var(--columns, 3), minmax(220px, 1fr)); gap: 16px; overflow-x: auto; }
+.study-cell { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.study-cell .turntable { border-radius: 6px; max-width: 260px; }
+dl.facts.compact { font-size: 14px; }
+dl.facts.compact dt { min-width: 7.5em; }
+.study-viewer { margin: 0; display: grid; gap: 4px; }
+.study-viewer model-viewer { height: 320px; }
+.study-viewer figcaption { color: var(--muted); font-size: 14px; text-align: center; }
+details.look-closer summary { cursor: pointer; color: var(--muted); }
+
 @media (max-width: 640px) {
   .review:has(.shipped) { grid-template-columns: 1fr; }
   dl.facts div { flex-direction: column; gap: 0; }

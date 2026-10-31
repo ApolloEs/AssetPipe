@@ -60,7 +60,7 @@ def create_app(
     app.extensions["assetpipe"] = Services(settings, engine, providers)
 
     # Imported here: the blueprints import services() from this module.
-    from assetpipe.web import api, catalog, dashboard, gates, gpu, jobs
+    from assetpipe.web import api, catalog, dashboard, gates, gpu, jobs, studies
     from assetpipe.web.format import FILTERS
 
     app.register_blueprint(api.bp)
@@ -69,6 +69,7 @@ def create_app(
     app.register_blueprint(catalog.bp)
     app.register_blueprint(dashboard.bp)
     app.register_blueprint(jobs.bp)
+    app.register_blueprint(studies.bp)
     app.jinja_env.filters.update(FILTERS)
 
     @app.context_processor

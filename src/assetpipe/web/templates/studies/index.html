@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% from "_macros.html" import when %}
+{% block title %}Studies{% endblock %}
+
+{% block content %}
+<h1>Studies</h1>
+<p class="lead">The same prompts made with different generation settings, compared side by side.
+  Submit one with <span class="mono">uv run python -m assetpipe.study submit studies/&lt;name&gt;.yaml</span>.</p>
+
+{% if studies %}
+<div class="table-scroll">
+<table>
+  <thead><tr><th>Study</th><th>Provider</th><th class="num">Prompts</th><th class="num">Variants</th>
+    <th class="num">Finished</th><th>Last activity</th></tr></thead>
+  <tbody>
+  {% for study in studies %}
+  <tr>
+    <td><a href="{{ url_for('studies.study', name=study.name, provider=study.provider) }}">{{ study.name }}</a></td>
+    <td>{{ study.provider }}</td>
+    <td class="num">{{ study.prompts }}</td>
+    <td class="num">{{ study.variants }}</td>
+    <td class="num">{{ study.done }} of {{ study.jobs }}</td>
+    <td>{{ when(study.updated_at) }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="empty">No study has been submitted yet.</p>
+{% endif %}
+{% endblock %}

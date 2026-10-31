@@ -1,0 +1,147 @@
+{% extends "base.html" %}
+{% from "_macros.html" import badge %}
+{% block title %}Study {{ study.name }}{% endblock %}
+
+{% block head %}
+<script type="module" src="{{ url_for('static', filename='vendor/model-viewer-4.4.0/model-viewer.min.js') }}"></script>
+<script src="{{ url_for('static', filename='study.js') }}" defer></script>
+{% endblock %}
+
+{% macro fmt(key, value) -%}
+{%- if value is none -%}–
+{%- elif key in ('mesh_usd', 'total_usd') -%}{{ value | usd }}
+{%- elif key in ('mesh_seconds', 'sample_seconds', 'export_seconds') -%}{{ "%.1f" | format(value) }} s
+{%- elif key == 'peak_vram_gb' -%}{{ "%.1f" | format(value) }} GB
+{%- elif key == 'texture_used' -%}{{ "%.0f" | format(value * 100) }}%
+{%- elif key == 'bytes' -%}{{ value | filesize }}
+{%- else -%}{{ value | thousands }}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro vs(cell, key) -%}
+{%- if cell.vs_first and cell.vs_first[key] %} <span class="muted">({{ cell.vs_first[key] }})</span>{% endif -%}
+{%- endmacro %}
+
+{% macro status_link(cell) -%}
+{%- if cell.status == 'CONCEPT_REVIEW' -%}<a href="{{ url_for('gates.concept_gate') }}">at the concept gate</a>
+{%- elif cell.part_status == 'ASSET_REVIEW' -%}<a href="{{ url_for('gates.asset_gate') }}">at the asset gate</a>
+{%- else -%}<a href="{{ url_for('catalog.job', job_id=cell.job_id) }}">job page</a>
+{%- endif -%}
+{%- endmacro %}
+
+{% block content %}
+<header class="card-head">
+  <h1>Study: {{ study.name }}</h1>
+  <p class="meta">
+    <span>{{ study.rows | length }} prompts × {{ study.variants | length }} variants</span>
+    <span>provider:
+      {% for provider in study.providers %}
+        {% if provider == study.provider %}<strong>{{ provider }}</strong>
+        {% else %}<a href="{{ url_for('studies.study', name=study.name, provider=provider) }}">{{ provider }}</a>{% endif %}
+      {% endfor %}</span>
+    <a href="{{ url_for('studies.study_json', name=study.name, provider=study.provider) }}">JSON</a>
+  </p>
+  <p class="lead">Each prompt keeps one seed in every column, so the concepts match: pick the same candidate at each of a row's
+    concept gates, and accept every asset. Figures in brackets compare with the first column,
+    <strong>{{ study.variants[0] if study.variants else '' }}</strong>.
+    The mesh's own GPU dollars are the comparable cost; the job total also carries a share of its session's overhead.</p>
+</header>
+
+{% for table in study.summary %}
+<section class="card" aria-labelledby="summary-{{ table.profile }}">
+  <h2 id="summary-{{ table.profile }}">{{ table.profile }}: medians over {{ table.prompts }} prompt{{ "s" if table.prompts != 1 }}</h2>
+  <div class="table-scroll">
+  <table class="numbers">
+    <thead><tr><th>Metric</th>{% for variant in study.variants %}<th>{{ variant }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for metric in table.metrics %}
+    <tr><td>{{ metric.label }}</td>
+      {% for variant in study.variants %}<td>{{ fmt(metric.key, metric.medians[variant]) }}</td>{% endfor %}</tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endfor %}
+
+{% for row in study.rows %}
+<section class="card study-row" aria-labelledby="row-{{ row.row }}">
+  <header class="card-head">
+    <h2 id="row-{{ row.row }}">{{ row.row }}. {{ row.prompt }}</h2>
+    <p class="meta">
+      <span>{{ row.profile or "profile not confirmed" }}</span>
+      {% set pick_tone = {"identical": "good", "near-identical": "good", "differs": "bad"}.get(row.pick, "") %}
+      <span>same concept in every column:
+        <span class="badge{% if pick_tone %} badge-{{ pick_tone }}{% endif %}">{{ row.pick }}</span></span>
+    </p>
+  </header>
+
+  <div class="study-cells" style="--columns: {{ study.variants | length }}">
+  {% for variant in study.variants %}
+  {% set cell = row.cells.get(variant) %}
+  <div class="study-cell">
+    <h3>{{ variant }}</h3>
+    {% if cell %}
+    <p class="meta">{{ badge(cell.part_status or cell.status) }} {{ status_link(cell) }}</p>
+    {% if cell.files.turntable %}
+    <div class="turntable" tabindex="0" role="img" aria-label="Turntable render, {{ variant }}"
+         style="background-image: url('{{ url_for('files', stored=cell.files.turntable) }}')"></div>
+    {% endif %}
+    <dl class="facts compact">
+      <div><dt>Concept</dt><dd>{% if cell.pick %}{% if cell.pick.index is not none %}candidate {{ cell.pick.index + 1 }}{% else %}a view{% endif %}
+        <span class="mono">seed {{ cell.pick.seed if cell.pick.seed is not none else "–" }}</span>{% else %}not picked yet{% endif %}</dd></div>
+      <div><dt>Made with</dt><dd>{% if cell.made_with %}{{ cell.made_with | made_with }}{% else %}–{% endif %}
+        {% if cell.regenerated %}<span class="warn-text">(regenerated: not a clean pair)</span>{% endif %}</dd></div>
+      <div><dt>Triangles</dt><dd>{{ fmt("t", cell.triangles.sampled) }} sampled → {{ fmt("t", cell.triangles.raw) }} raw
+        → {{ fmt("t", cell.triangles.normalized) }} normalized → <strong>{{ fmt("t", cell.triangles.shipped) }}</strong> shipped</dd></div>
+      <div><dt>Mesh GPU</dt><dd>{{ fmt("mesh_seconds", cell.mesh_seconds) }}{{ vs(cell, "mesh_seconds") }}
+        {% if cell.sample_seconds is not none %}<span class="muted">(sample {{ fmt("sample_seconds", cell.sample_seconds) }},
+        export {{ fmt("export_seconds", cell.export_seconds) }})</span>{% endif %}</dd></div>
+      <div><dt>Peak VRAM</dt><dd>{{ fmt("peak_vram_gb", cell.peak_vram_gb) }}{{ vs(cell, "peak_vram_gb") }}</dd></div>
+      <div><dt>Mesh $</dt><dd>{{ fmt("mesh_usd", cell.mesh_usd) }}{{ vs(cell, "mesh_usd") }}</dd></div>
+      <div><dt>Job total</dt><dd>{{ fmt("total_usd", cell.total_usd) }}{% if not cell.total_known %} <span class="muted">or more</span>{% endif %}</dd></div>
+      <div><dt>C5 open edges</dt><dd>{{ fmt("open_edges", cell.open_edges) }}{{ vs(cell, "open_edges") }}</dd></div>
+      <div><dt>C6 pieces</dt><dd>{{ fmt("components", cell.components) }}{{ vs(cell, "components") }}</dd></div>
+      <div><dt>E5 texture</dt><dd>{{ fmt("texture_used", cell.texture_used) }}{{ vs(cell, "texture_used") }}</dd></div>
+      <div><dt>Size</dt><dd>{{ fmt("bytes", cell.bytes) }}{{ vs(cell, "bytes") }}{% if cell.bytes is not none and not cell.bytes_shipped %} <span class="muted">normalized</span>{% endif %}</dd></div>
+      {% if cell.failed or cell.warnings %}
+      <div><dt>Contract</dt><dd>
+        {% if cell.failed %}<span class="error-text">failed {{ cell.failed | join(", ") }}</span>{% endif %}
+        {% if cell.warnings %}<span class="warn-text">warnings {{ cell.warnings | join(", ") }}</span>{% endif %}</dd></div>
+      {% endif %}
+    </dl>
+    {% else %}
+    <p class="empty">Not submitted.</p>
+    {% endif %}
+  </div>
+  {% endfor %}
+  </div>
+
+  {% set viewable = row.cells.values() | selectattr("files.raw") | list %}
+  {% if viewable %}
+  <details class="look-closer">
+    <summary>Look closer: the meshes side by side, cameras linked</summary>
+    <p><button type="button" class="mesh-switch" aria-pressed="false">Show the raw meshes</button>
+      <span class="hint">raw: as the generator returned it; final: what shipped, or the latest normalized or optimized file</span></p>
+    <div class="study-cells" style="--columns: {{ study.variants | length }}">
+    {% for variant in study.variants %}
+    {% set cell = row.cells.get(variant) %}
+    <figure class="study-viewer">
+      {% if cell and (cell.files.final or cell.files.raw) %}
+      <model-viewer camera-controls shadow-intensity="1" interaction-prompt="none" loading="lazy"
+                    alt="{{ row.prompt }}, {{ variant }}"
+                    src="{{ url_for('files', stored=cell.files.final or cell.files.raw) }}"
+                    data-final="{{ url_for('files', stored=cell.files.final) if cell.files.final else '' }}"
+                    data-raw="{{ url_for('files', stored=cell.files.raw) if cell.files.raw else '' }}"></model-viewer>
+      {% else %}<p class="empty">No mesh yet.</p>{% endif %}
+      <figcaption>{{ variant }}</figcaption>
+    </figure>
+    {% endfor %}
+    </div>
+  </details>
+  {% endif %}
+</section>
+{% else %}
+<p class="empty">This study has no jobs.</p>
+{% endfor %}
+{% endblock %}

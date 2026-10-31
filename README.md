@@ -57,6 +57,8 @@ with the gate.
 - **New job** (`/jobs/new`): the submission form. The same rules as `POST /assets`;
   a double click or a resubmit returns the job already made.
 - **Concept gate** and **asset gate**: the two human decisions.
+- **Studies** (`/studies`): the same prompts made with different generation
+  settings, side by side (below).
 
 | Command | What it does |
 |---|---|
@@ -110,9 +112,9 @@ a while. Nobody has to type a rental command.
      good for appearance and parts, e.g. "thicker legs", but it does not change
      the camera angle. **Other views** draws back, side and top of a candidate;
      any image can be accepted.
-   - **Asset gate:** **Regenerate** can mesh another image at `1024_cascade`,
-     for thin parts. **Back to the concept gate** starts a new round, edited from
-     this image or from an amended prompt.
+   - **Asset gate:** **Regenerate** can mesh another image at `1024` or
+     `1024_cascade`, for thin parts. **Back to the concept gate** starts a new
+     round, edited from this image or from an amended prompt.
 8. **Cancelling.** The catalog lists every job in progress, at any step. Tick
    jobs to cancel them, with an optional reason; each job page has a Cancel
    button too. A cancelled job's running work stops at once.
@@ -143,9 +145,37 @@ about half an hour with 4 jobs, the most a 16 GB Docker VM survives, and makes a
 much room, so keep it on a drive with space (Docker Desktop: Resources, Advanced,
 Disk image location).
 
-`TRELLIS_PIPELINE_TYPE` picks TRELLIS.2's resolution: `512` by default, and
-`1024_cascade` when thin parts go missing, fine detail looks lumpy, or an asset
-will be seen up close (`.env.example` lists the signs and the cost).
+**Resolution (decision 0010).** TRELLIS.2 runs at `512`, `1024` or `1024_cascade`.
+The setting a mesh gets is the first of these that names one:
+1. an asset-gate Regenerate that chose one;
+2. the job's own, from the New job form's Advanced or `"generation":
+   {"pipeline_type": "1024"}` in `POST /assets`;
+3. its profile's, `generation: trellis2: pipeline_type` in `profiles/*.yaml`;
+4. `TRELLIS_PIPELINE_TYPE`, `512` by default.
+
+The asset gate and the job page show what each mesh was made with: the setting,
+where it came from, how many faces TRELLIS.2 sampled before simplifying, and the
+peak VRAM. `.env.example` lists the signs that call for a finer setting, and the cost.
+
+### Studies
+
+A study makes the same prompts once per variant of the generation settings, each
+prompt with one fixed seed, so the concepts match and only the setting differs:
+
+```
+uv run python -m assetpipe.study submit studies/resolution.yaml --provider fixture   # a free rehearsal
+uv run python -m assetpipe.study submit studies/resolution.yaml                      # the real run
+```
+
+It submits through `POST /assets` like any client, so submitting again creates
+nothing. At each row's concept gates pick the same candidate (the page checks),
+and accept every asset so all of them reach the contract. `/studies/<name>` then
+shows one row per prompt and one column per variant: the concept picked, the
+setting used, triangles from TRELLIS.2's sampler to what shipped, mesh GPU time
+and dollars, the job's total, C5, C6, E5, the file size and the turntable, each
+compared with the first column, plus medians per profile. **Look closer** shows a
+row's meshes side by side with linked cameras. `/studies/<name>.json` has the same
+figures.
 
 ## Credits
 

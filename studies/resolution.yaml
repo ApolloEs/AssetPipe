@@ -1,0 +1,31 @@
+# A study: the same prompts made at each of TRELLIS.2's resolutions, compared
+# side by side at /studies/resolution (decision 0010).
+#
+#   uv run python -m assetpipe.study submit studies/resolution.yaml                    the real run (rents a GPU)
+#   uv run python -m assetpipe.study submit studies/resolution.yaml --provider fixture a free rehearsal
+#
+# Each prompt keeps one seed for all its variants, so FLUX.2 draws the same
+# concepts for each: pick the same candidate at every one of its concept gates
+# (the study page checks), and accept every asset, so all reach the contract.
+# Changing a submitted row makes its next submit a conflict, not a new job.
+
+name: resolution
+description: TRELLIS.2 at 512, 1024 and 1024_cascade, for a default per profile
+provider: trellis2
+mode: single
+
+# The page's columns, in this order. Names are quoted: a bare 512 is a number.
+variants:
+  "512": {pipeline_type: "512"}
+  "1024": {pipeline_type: "1024"}
+  "1024_cascade": {pipeline_type: "1024_cascade"}
+
+# The page's rows. Three props, one with thin parts and one chunky control, and
+# three foliage, where thin stems and leaflets are the question.
+prompts:
+  - {prompt: a wooden spindle-back chair, profile: prop, size: 0.95, seed: 4101}
+  - {prompt: a wrought-iron lantern with a ring handle, profile: prop, size: 0.45, seed: 4102}
+  - {prompt: a wooden barrel with iron hoops, profile: prop, size: 0.9, seed: 4103}
+  - {prompt: a small potted fern, profile: foliage, size: 0.5, seed: 4104}
+  - {prompt: a young birch sapling, profile: foliage, size: 2.5, seed: 4105}
+  - {prompt: a flowering lavender bush, profile: foliage, size: 0.6, seed: 4106}
