@@ -193,7 +193,7 @@ def _parts(conn: Connection, job_id: UUID) -> list[Any]:
             """
             SELECT p.id, p.name, p.ordinal, p.status, p.source_image_path,
                    p.raw_mesh_path, p.raw_tri_count, p.raw_up_axis,
-                   p.normalized_tri_count, p.updated_at,
+                   p.normalized_tri_count, p.mesh_generation, p.updated_at,
                    a.glb_path, a.fbx_path, a.thumbnail_path,
                    a.tris_before, a.tris_after, a.bytes_before, a.bytes_after,
                    a.output_licence, a.created_at AS cataloged_at

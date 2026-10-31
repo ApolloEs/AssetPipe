@@ -9,10 +9,14 @@ transaction then returns at once -> no worker needs to be running for a job to b
 The mode and the profile are each requested (the profile optionally), may be
 suggested by the classifier, and are confirmed at the concept gate. `profile`
 in the response is the confirmed one: null until the gate decides.
+
+`generation` (optional) overrides the profile's generation settings for this
+job, e.g. {"pipeline_type": "1024_cascade"}, for experiments (decision 0010).
 """
 
 from __future__ import annotations
 
+import json
 import math
 import secrets
 
@@ -24,6 +28,7 @@ from uuid import UUID
 from flask import Blueprint, Response, jsonify, request, url_for
 from sqlalchemy import Connection, Engine, Row, text
 
+from assetpipe import generation
 from assetpipe.contract.profile import ProfileError, load_profile
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, enqueue
@@ -39,12 +44,12 @@ MAX_SEED = 2 ** 63 - 1 # job.seed is bigint
 
 # Compared on a repeated idempotency key. Seed only when the client sent one:
 # an omitted seed is chosen at random, and a retry would choose another
-COMPARED = ("prompt", "requested_mode", "requested_profile", "declared_size_meters", "provider")
+COMPARED = ("prompt", "requested_mode", "requested_profile", "declared_size_meters", "provider", "generation")
 
 JOB_COLUMNS = """
     id, status, prompt, requested_mode, suggested_mode, confirmed_mode,
     requested_profile, suggested_profile, profile, classifier_status,
-    declared_size_meters, provider, seed, created_at, updated_at
+    declared_size_meters, provider, seed, generation, created_at, updated_at
 """
 
 
@@ -118,6 +123,16 @@ def validate(
     else:
         job["provider"] = provider_name
 
+    # Optional: without it the confirmed profile's settings apply
+    settings = body.get("generation")
+    if settings is None:
+        job["generation"] = None
+    elif "provider" in job:
+        problems = generation.check(job["provider"], settings)
+        errors.extend(problems)
+        if not problems:
+            job["generation"] = settings or None
+
     if "seed" in body:
         seed = body["seed"]
         if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= MAX_SEED:
@@ -142,6 +157,7 @@ def job_json(row: Row) -> dict[str, Any]:
         "declared_size_meters": row.declared_size_meters,
         "provider": row.provider,
         "seed": row.seed,
+        "generation": row.generation,
         "created_at": row.created_at.isoformat(),
         "updated_at": row.updated_at.isoformat(),
         "links": {"self": url_for("api.get_job", job_id=row.id)},
@@ -169,6 +185,7 @@ def submit_job(engine: Engine, job: dict[str, Any]) -> tuple[Row, Submitted]:
     job = dict(job)
     seed_sent = "seed" in job
     job.setdefault("seed", secrets.randbelow(2**31))
+    job.setdefault("generation", None)
 
     with engine.begin() as conn:
         # ON CONFLICT: a concurrent duplicate waits for the first insert to commit
@@ -177,14 +194,14 @@ def submit_job(engine: Engine, job: dict[str, Any]) -> tuple[Row, Submitted]:
             text(
                 """
                 INSERT INTO jobs (idempotency_key, prompt, requested_profile, declared_size_meters,
-                                    provider, seed, requested_mode)
+                                    provider, seed, requested_mode, generation)
                 VALUES (:idempotency_key, :prompt, :requested_profile, :declared_size_meters,
-                        :provider, :seed, :requested_mode)
+                        :provider, :seed, :requested_mode, CAST(:generation_json AS jsonb))
                 ON CONFLICT (idempotency_key) DO NOTHING
                 RETURNING id
                 """
             ),
-            job,
+            {**job, "generation_json": None if job["generation"] is None else json.dumps(job["generation"])},
         ).scalar_one_or_none()
 
         if new_id is not None:

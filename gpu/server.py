@@ -13,7 +13,8 @@ credential. Standard library HTTP, no framework.
     POST /edit      {image, instruction, prompt, n, seed} -> the same, redrawn from the image
     POST /views     {image, prompt, views, seed} -> one image per view (back, side, top), each with its view
     POST /mesh      {image (base64 PNG), seed, target_triangles, pipeline_type}
-                    -> GLB bytes, with X-GPU-Seconds and X-Versions headers
+                    -> GLB bytes, with X-GPU-Seconds, X-Versions and X-Mesh-Stats headers
+                       (X-Mesh-Stats: {sampled_faces, sample_seconds, export_seconds, peak_vram_gb})
 
 One request runs at a time (a lock), whichever model it needs. FLUX.2 runs
 with model CPU offload, so between requests it holds no GPU memory, and
@@ -266,19 +267,36 @@ class Models:
         torch.cuda.empty_cache()
         return images
 
-    def mesh(self, png: bytes, seed: int, target: int, pipeline_type: str, workdir: Path) -> bytes:
+    def mesh(self, png: bytes, seed: int, target: int, pipeline_type: str, workdir: Path) -> tuple[bytes, dict]:
+        """The GLB, and what making it measured: how many faces the sampler
+        produced before simplifying (the detail a resolution captures, which
+        the exported triangle count no longer shows), each phase's time and
+        the peak VRAM (whether a setting fits a 24 GB card)."""
+        torch = self.torch
         try:
-            return self.export(self.generate(png, seed, pipeline_type), target, workdir)
+            torch.cuda.reset_peak_memory_stats()
+            started = time.monotonic()
+            mesh, sampled_faces = self.generate(png, seed, pipeline_type)
+            sampled = time.monotonic()
+            glb = self.export(mesh, target, workdir)
+            return glb, {
+                "sampled_faces": sampled_faces,
+                "sample_seconds": round(sampled - started, 2),
+                "export_seconds": round(time.monotonic() - sampled, 2),
+                "peak_vram_gb": round(torch.cuda.max_memory_allocated() / 2**30, 2),
+            }
         finally:
-            self.torch.cuda.empty_cache()
+            torch.cuda.empty_cache()
 
     def generate(self, png: bytes, seed: int, pipeline_type: str):
-        """TRELLIS.2's raw mesh with its voxel attributes, simplified for export."""
+        """TRELLIS.2's raw mesh with its voxel attributes, simplified for export,
+        and its face count before simplifying."""
         from PIL import Image
 
         mesh = self.trellis.run(Image.open(io.BytesIO(png)), seed=seed, pipeline_type=pipeline_type)[0]
+        sampled_faces = int(mesh.faces.shape[0])
         mesh.simplify(PRE_EXPORT_FACES)
-        return mesh
+        return mesh, sampled_faces
 
     def export(self, mesh, target: int, workdir: Path) -> bytes:
         """Remesh, unwrap and bake to a GLB (o_voxel.postprocess.to_glb)."""
@@ -366,7 +384,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                             "images": images, "seconds": round(seconds, 2), "versions": models.versions,
                             "noncommercial": state.noncommercial,
                         })
-                    glb = models.mesh(*request, workdir=state.workdir)
+                    glb, stats = models.mesh(*request, workdir=state.workdir)
                     seconds = time.monotonic() - started
                     self.send_response(200)
                     self.send_header("Content-Type", "model/gltf-binary")
@@ -374,6 +392,7 @@ def make_handler(state: State) -> type[BaseHTTPRequestHandler]:
                     self.send_header("X-GPU-Seconds", f"{seconds:.2f}")
                     self.send_header("X-Versions", json.dumps(models.versions))
                     self.send_header("X-Noncommercial", json.dumps(state.noncommercial))
+                    self.send_header("X-Mesh-Stats", json.dumps(stats))
                     self.end_headers()
                     self.wfile.write(glb)
                 except Exception as exc:  # a failed generation is an answer, not a crash

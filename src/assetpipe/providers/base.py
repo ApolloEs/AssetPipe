@@ -11,9 +11,9 @@ calling stage's per-attempt workdir, so no provider can escape the delete-on-abo
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 
 class ProviderError(Exception):
@@ -46,6 +46,12 @@ class RawMesh:
     # Where "up" points in this file, as a glTF axis ("+Z"), when the provider
     # knows its own output convention. None: the reviewer chooses at the asset gate.
     up_axis: str | None = None
+    # The generation settings the mesh was actually made with, its own
+    # defaults filled in ({"pipeline_type": "512"}), and whatever the generator
+    # measured while making it (TRELLIS.2: sampled_faces, peak_vram_gb, ...).
+    # Both are recorded on the part (part_jobs.mesh_generation).
+    settings: dict[str, Any] = field(default_factory=dict)
+    stats: dict[str, Any] = field(default_factory=dict)
 
 @dataclass(frozen=True)
 class ProviderCapabilities:

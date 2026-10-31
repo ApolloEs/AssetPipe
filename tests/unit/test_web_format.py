@@ -7,7 +7,7 @@ from decimal import Decimal
 import pytest
 
 from assetpipe.web.dashboard import MIN_REPORTED, Rate
-from assetpipe.web.format import clause_detail, filesize, slug, thousands, tone
+from assetpipe.web.format import clause_detail, filesize, made_with, slug, thousands, tone
 
 
 @pytest.mark.parametrize(
@@ -93,3 +93,19 @@ def test_a_rate_is_withheld_below_the_reporting_floor() -> None:
     assert Rate(hits=29, n=MIN_REPORTED - 1).percent is None
     assert Rate(hits=24, n=MIN_REPORTED).percent == pytest.approx(80.0)
     assert Rate(hits=0, n=0).percent is None  # no division by zero
+
+
+@pytest.mark.parametrize(
+    ("record", "shown"),
+    [
+        (None, "not recorded"),  # a mesh from before migration 0011
+        ({"pipeline_type": "512", "source": "profile"}, "512 (the profile's setting)"),
+        ({"pipeline_type": "1024_cascade", "source": "job", "sampled_faces": 3_212_000, "peak_vram_gb": 14.06},
+         "1024_cascade (the job's setting) · 3.2M faces sampled · 14.1 GB VRAM"),
+        ({"pipeline_type": "1024", "source": "gate", "sampled_faces": 640_123},
+         "1024 (asked at the asset gate) · 640,123 faces sampled"),
+        ({"source": "default", "seed": 7}, "the provider's default"),  # the fixture, asked for nothing
+    ],
+)
+def test_made_with(record: dict | None, shown: str) -> None:
+    assert made_with(record) == shown

@@ -32,6 +32,9 @@
     <div><dt>Provider</dt><dd>{{ job.provider }}</dd></div>
     <div><dt>Model version</dt><dd class="mono">{{ job.provider_model_version or '–' }}</dd></div>
     <div><dt>Seed</dt><dd class="mono">{{ job.seed }}</dd></div>
+    <div><dt>Generation</dt><dd>{% if job.generation %}requested
+      {% for key, value in job.generation.items() %}<span class="mono">{{ key }} {{ value }}</span>{{ ", " if not loop.last }}{% endfor %}
+      {% else %}as the profile says{% endif %}</dd></div>
     <div><dt>Mode</dt><dd>requested {{ job.requested_mode }}
       · suggested {{ job.suggested_mode or '–' }}
       · confirmed {{ job.confirmed_mode or '–' }}</dd></div>
@@ -101,6 +104,7 @@
            role="img" aria-label="Turntable render"></div>
       <dl class="before-after">
         <div><dt>Triangles</dt><dd>{{ part.tris_before | thousands }} → <strong>{{ part.tris_after | thousands }}</strong></dd></div>
+        <div><dt>Made with</dt><dd>{{ part.mesh_generation | made_with }}</dd></div>
         <div><dt>Size</dt><dd>{{ part.bytes_before | filesize }} → <strong>{{ part.bytes_after | filesize }}</strong></dd></div>
         <div><dt>Licence</dt><dd>{{ part.output_licence }}</dd></div>
         <div><dt>Cataloged</dt><dd>{{ when(part.cataloged_at) }}</dd></div>
@@ -119,6 +123,7 @@
     <span>raw: {{ part.raw_tri_count | thousands }} triangles</span>
     {% if part.normalized_tri_count %}<span>normalized: {{ part.normalized_tri_count | thousands }}</span>{% endif %}
     <span>up axis: {{ part.raw_up_axis or 'unknown' }}</span>
+    {% if part.mesh_generation %}<span>made with {{ part.mesh_generation | made_with }}</span>{% endif %}
   </p>
   {% endif %}
 

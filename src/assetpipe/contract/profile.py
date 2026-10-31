@@ -21,6 +21,8 @@ from typing import Any
 
 import yaml
 
+from assetpipe import generation
+
 AXES = ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
 ORIGINS = ("base_center", "bounds_center")
 
@@ -30,7 +32,7 @@ ORIGINS = ("base_center", "bounds_center")
 RELAXABLE = ("C1", "C4", "C5", "C6")
 
 # Settings a profile file may leave out, and their defaults.
-OPTIONAL = {"relaxed": (), "texture_size": 1024, "keywords": ()}
+OPTIONAL = {"relaxed": (), "texture_size": 1024, "keywords": (), "generation": {}}
 
 class ProfileError(ValueError):
     """A profile file is missing, malformed or describes an impossible rule"""
@@ -52,6 +54,11 @@ class Profile:
     # Words in a prompt that point to this profile, for the offline keyword
     # classifier. Not a contract rule: normalize and validate never read it.
     keywords: tuple[str, ...] = ()
+    # How each provider is asked to make this kind of asset, e.g.
+    # {"trellis2": {"pipeline_type": "1024_cascade"}}: the default a job's own
+    # setting overrides (generation.py, decision 0010). Not a contract rule:
+    # normalize and validate never read it.
+    generation: dict[str, dict[str, str]] = field(default_factory=dict, hash=False)
     # A hash of the file's contents, stored with every validation result: if
     # the file is edited later, old results still say which rules they used.
     # Not a setting; never written in the file.
@@ -61,7 +68,7 @@ class Profile:
         """Plain values for the blender job file"""
         values = asdict(self)
         values["relaxed"] = list(self.relaxed)
-        del values["fingerprint"], values["keywords"]
+        del values["fingerprint"], values["keywords"], values["generation"]
         return values
 
 def load_profile(name: str, profiles_dir: Path) -> Profile:
@@ -156,10 +163,18 @@ def parse_profile(data: Any, *, expected_name: str) -> Profile:
     elif len(set(keywords)) != len(keywords):
         errors.append("keywords lists a word twice")
 
+    blocks = data.get("generation", {})
+    if not isinstance(blocks, dict):
+        errors.append("generation must be a mapping of provider names to settings")
+    else:
+        for provider, block in blocks.items():
+            errors.extend(f"generation: {e}" for e in generation.check(str(provider), block))
+
     if errors:
         raise ProfileError(f"profile {expected_name!r}: " + "; ".join(errors))
     values = {key: data[key] for key in known if key in data}
     values["relaxed"] = tuple(relaxed)
     values["keywords"] = tuple(keywords)
     values.setdefault("texture_size", OPTIONAL["texture_size"])
+    values["generation"] = {provider: dict(block) for provider, block in blocks.items()}
     return Profile(**values)

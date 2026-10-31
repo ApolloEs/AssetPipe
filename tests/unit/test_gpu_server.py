@@ -5,10 +5,16 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import json
+import threading
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
 from assetpipe.config import PROJECT_ROOT
+from assetpipe.generation import TRELLIS_PIPELINE_TYPES
 
 spec = importlib.util.spec_from_file_location("gpu_server", PROJECT_ROOT / "gpu" / "server.py")
 server = importlib.util.module_from_spec(spec)
@@ -110,3 +116,43 @@ def test_a_valid_views_request_and_bad_ones() -> None:
     for views in ([], ["under"], ["back", "side", "top", "back"], "back"):
         with pytest.raises(server.BadRequest):
             server.parse_views({"image": PNG, "prompt": "a spider", "views": views, "seed": 1})
+
+
+def test_the_server_takes_every_resolution_the_pipeline_sends() -> None:
+    assert server.PIPELINE_TYPES == TRELLIS_PIPELINE_TYPES
+
+
+class FakeModels:
+    """Models without a GPU: a mesh and what making it measured."""
+
+    STATS = {"sampled_faces": 2_400_000, "sample_seconds": 61.2, "export_seconds": 12.0, "peak_vram_gb": 17.9}
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.busy = False
+        self.versions = {"trellis2-4b": "bbb"}
+        self.asked: list[tuple] = []
+
+    def mesh(self, png: bytes, seed: int, target: int, pipeline_type: str, workdir: Path) -> tuple[bytes, dict]:
+        self.asked.append((seed, target, pipeline_type))
+        return b"glTF fake", dict(self.STATS)
+
+
+def test_a_mesh_reply_carries_what_making_it_measured() -> None:
+    state = server.State()
+    state.models = FakeModels()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(state))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        body = {"image": PNG, "seed": 3, "target_triangles": 30000, "pipeline_type": "1024"}
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{httpd.server_port}/mesh", data=json.dumps(body).encode(), method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            assert response.read() == b"glTF fake"
+            assert json.loads(response.headers["X-Mesh-Stats"]) == FakeModels.STATS
+            assert float(response.headers["X-GPU-Seconds"]) >= 0
+        assert state.models.asked == [(3, 30000, "1024")]
+    finally:
+        httpd.shutdown()

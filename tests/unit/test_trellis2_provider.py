@@ -19,6 +19,7 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"fake image"
 GLB = b"glTF" + b"\x02\x00\x00\x00" + b"fake mesh"
 VERSIONS = {"flux2-klein-4b": "aaa", "trellis2-4b": "bbb", "template": "1"}
 NVDIFFRAST = [{"name": "nvdiffrast", "version": "0.4.0", "licence": "NVIDIA Source Code License"}]
+MESH_STATS = {"sampled_faces": 1_843_212, "sample_seconds": 30.1, "export_seconds": 11.4, "peak_vram_gb": 14.2}
 
 
 class FakeGpu:
@@ -27,6 +28,8 @@ class FakeGpu:
     def __init__(self) -> None:
         self.mode = "ok"
         self.noncommercial = NVDIFFRAST
+        # X-Mesh-Stats as sent; None: a server from before decision 0010 sends none
+        self.mesh_stats: str | None = json.dumps(MESH_STATS)
         self.requests: list[dict] = []
         fake = self
 
@@ -54,8 +57,11 @@ class FakeGpu:
                                   for i in range(body["n"])]
                     return self._reply(200, {"images": images, "seconds": 3.2, "versions": VERSIONS,
                                              "noncommercial": fake.noncommercial})
-                self._raw(200, GLB, {"X-GPU-Seconds": "41.5", "X-Versions": json.dumps(VERSIONS),
-                                     "X-Noncommercial": json.dumps(fake.noncommercial)})
+                headers = {"X-GPU-Seconds": "41.5", "X-Versions": json.dumps(VERSIONS),
+                           "X-Noncommercial": json.dumps(fake.noncommercial)}
+                if fake.mesh_stats is not None:
+                    headers["X-Mesh-Stats"] = fake.mesh_stats
+                self._raw(200, GLB, headers)
 
             def _reply(self, status: int, payload: dict) -> None:
                 self._raw(status, json.dumps(payload).encode(), {"Content-Type": "application/json"})
@@ -113,13 +119,25 @@ def test_a_mesh_carries_the_target_the_setting_and_reports_up_and_gpu_time(
     (sent,) = gpu.requests
     assert (sent["seed"], sent["target_triangles"], sent["pipeline_type"]) == (7, 30000, "512")
     assert base64.b64decode(sent["image"]) == PNG
+    # the default it filled in, and what the server measured
+    assert (raw.settings, raw.stats) == ({"pipeline_type": "512"}, MESH_STATS)
 
 
-def test_the_model_version_names_every_revision_and_the_setting(provider: Trellis2Provider) -> None:
-    assert provider.model_version == (
-        "trellis2[512] flux2-klein-4b@aaa trellis2-4b@bbb concept-template@1"
-    )
-    assert version_string(VERSIONS, "1024_cascade").startswith("trellis2[1024_cascade] ")
+def test_a_server_without_mesh_stats_still_meshes(provider: Trellis2Provider, gpu: FakeGpu, tmp_path: Path) -> None:
+    image = tmp_path / "concept.png"
+    image.write_bytes(PNG)
+    gpu.mesh_stats = None
+    assert provider.generate_mesh(image, MeshParams(seed=7), tmp_path / "a").stats == {}
+    for malformed in ("not json", "[1, 2]"):
+        gpu.mesh_stats = malformed
+        with pytest.raises(ProviderError, match="malformed headers"):
+            provider.generate_mesh(image, MeshParams(seed=7), tmp_path / "b")
+
+
+def test_the_model_version_names_every_revision_but_no_setting(provider: Trellis2Provider) -> None:
+    # The resolution is per mesh (part_jobs.mesh_generation), not per job
+    assert provider.model_version == "trellis2 flux2-klein-4b@aaa trellis2-4b@bbb concept-template@1"
+    assert version_string(VERSIONS) == provider.model_version
 
 
 def test_health_and_capabilities(provider: Trellis2Provider, gpu: FakeGpu) -> None:
@@ -204,5 +222,6 @@ def test_views_come_back_tagged_with_their_side(provider: Trellis2Provider, gpu:
 def test_a_mesh_can_ask_for_another_resolution(provider: Trellis2Provider, gpu: FakeGpu, tmp_path: Path) -> None:
     image = tmp_path / "concept.png"
     image.write_bytes(PNG)
-    provider.generate_mesh(image, MeshParams(seed=1, pipeline_type="1024_cascade"), tmp_path / "out")
+    raw = provider.generate_mesh(image, MeshParams(seed=1, pipeline_type="1024_cascade"), tmp_path / "out")
     assert gpu.requests[-1]["pipeline_type"] == "1024_cascade"
+    assert raw.settings == {"pipeline_type": "1024_cascade"}

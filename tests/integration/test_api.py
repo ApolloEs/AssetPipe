@@ -69,6 +69,23 @@ def test_unspecified_mode_is_accepted_but_never_defaulted(client) -> None:
     assert any("mode is required" in e for e in missing.get_json()["errors"])
 
 
+def test_a_job_can_ask_for_its_own_generation_settings(client, engine: Engine) -> None:
+    response = client.post("/assets", json=submission(generation={"pipeline_type": "1024_cascade"}))
+    assert response.status_code == 201
+    job = response.get_json()
+    assert job["generation"] == {"pipeline_type": "1024_cascade"}
+    with engine.connect() as conn:
+        stored = conn.execute(text("SELECT generation FROM jobs WHERE id = :id"), {"id": job["id"]}).scalar_one()
+    assert stored == {"pipeline_type": "1024_cascade"}
+
+
+@pytest.mark.parametrize("sent", [..., None, {}])
+def test_without_generation_settings_the_profile_s_apply(client, sent) -> None:
+    response = client.post("/assets", json=submission(generation=sent))
+    assert response.status_code == 201
+    assert response.get_json()["generation"] is None  # stored NULL: the profile decides
+
+
 def test_seed_is_chosen_when_omitted(client) -> None:
     job = client.post("/assets", json=submission()).get_json()
     assert isinstance(job["seed"], int) and job["seed"] >= 0
@@ -100,6 +117,7 @@ def test_a_retry_returns_the_same_job_and_pays_nothing_twice(client, engine: Eng
     [
         {"prompt": "a different prompt"}, {"declared_size_meters": 2.5}, {"seed": 8},
         {"profile": "foliage"}, {"profile": None},  # None: the same body without a profile
+        {"generation": {"pipeline_type": "1024"}},  # a study's variants share everything else
     ],
 )
 def test_a_key_reused_for_a_different_request_is_refused(client, change: dict) -> None:
@@ -155,6 +173,9 @@ def test_simultaneous_duplicates_create_one_job(app, engine: Engine) -> None:
         ({"seed": -1}, "seed must be an integer"),
         ({"seed": 2**63}, "seed must be an integer"),
         ({"seed": 1.5}, "seed must be an integer"),
+        ({"generation": "1024"}, "generation must be an object"),
+        ({"generation": {"pipeline_type": "1536_cascade"}}, "generation pipeline_type must be one of"),
+        ({"generation": {"steps": "12"}}, "unknown generation setting 'steps'"),
     ],
 )
 def test_invalid_submissions_are_refused(client, engine: Engine, change: dict, message: str) -> None:

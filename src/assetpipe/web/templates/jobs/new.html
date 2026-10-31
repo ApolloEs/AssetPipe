@@ -67,10 +67,18 @@
     </label>
     {% endif %}
 
-    <details class="advanced" {% if values.seed %}open{% endif %}>
+    <details class="advanced" {% if values.seed or values.pipeline_type %}open{% endif %}>
       <summary>Advanced</summary>
       <label class="field">Seed <span class="hint">optional; chosen at random when empty</span>
         <input type="number" name="seed" min="0" step="1" value="{{ values.seed or '' }}">
+      </label>
+      <label class="field">Resolution <span class="hint">TRELLIS.2's; 1024 and 1024_cascade keep thin parts at 2–6× the GPU time</span>
+        <select name="pipeline_type">
+          <option value="">as the profile says</option>
+          {% for kind in pipeline_types %}
+          <option value="{{ kind }}" {% if values.pipeline_type == kind %}selected{% endif %}>{{ kind }}</option>
+          {% endfor %}
+        </select>
       </label>
     </details>
 

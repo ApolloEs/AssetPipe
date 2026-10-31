@@ -19,6 +19,7 @@
       <span>{{ part.profile }}</span>
       <span>{{ part.declared_size_meters }} m declared</span>
       <span>{{ "{:,}".format(part.raw_tri_count) }} triangles</span>
+      {% if part.mesh_generation %}<span>made with {{ part.mesh_generation | made_with }}</span>{% endif %}
       <span class="mono">{{ part.id }}</span>
     </p>
   </header>
@@ -62,9 +63,9 @@
         {% endfor %}
       </fieldset>
       {% endif %}
-      <label class="field">Resolution <span class="hint">1024_cascade keeps thin parts (ropes, legs, spindles) at 2–6× the GPU time</span>
+      <label class="field">Resolution <span class="hint">1024 and 1024_cascade keep thin parts (ropes, legs, spindles) at 2–6× the GPU time</span>
         <select name="pipeline_type">
-          <option value="">default</option>
+          <option value="">as the job or profile says</option>
           {% for kind in pipeline_types %}<option value="{{ kind }}">{{ kind }}</option>{% endfor %}
         </select>
       </label>

@@ -89,6 +89,15 @@ def test_mesh_is_found_from_a_renamed_copy_of_its_image(fixtures: Path, tmp_path
     assert raw.path.parent == tmp_path / "work"
     assert raw.path.read_text() == "dirty ship-pirate-medium"  # the defective mesh, not the clean one
     assert raw.gpu_seconds == 0.0
+    assert raw.settings == {}  # no setting asked for: none reported
+
+
+def test_a_mesh_reports_the_setting_it_was_asked_for(fixtures: Path, tmp_path: Path) -> None:
+    # Ignored, but reported: a study can be rehearsed offline
+    raw = LocalFixtureProvider(fixtures).generate_mesh(
+        fixtures / "images" / "cannon-mobile.png", MeshParams(seed=1, pipeline_type="1024"), tmp_path / "work"
+    )
+    assert raw.settings == {"pipeline_type": "1024"}
 
 
 @pytest.mark.parametrize(

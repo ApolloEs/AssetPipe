@@ -185,9 +185,14 @@ def test_regenerate_from_another_image_at_a_finer_resolution(
         "pipeline_type": "1024_cascade"})
     subject = row(engine, "SELECT subject FROM gate_decisions WHERE part_job_id = :id", id=at_asset_gate).subject
     assert (subject["regenerate_from"], subject["pipeline_type"]) == (candidates[2]["path"], "1024_cascade")
+    # the first mesh's record stays with the decision; the part's is cleared until the next mesh
+    assert subject["mesh_generation"]["source"] == "default"
+    assert row(engine, "SELECT mesh_generation FROM part_jobs WHERE id = :id", id=at_asset_gate)[0] is None
     run_once(engine, settings, {"mesh": make_mesh_stage({"fixture": provider})})
     kind, image, params = provider.calls[-1]
     assert (kind, image, params.pipeline_type) == ("mesh", b"img2", "1024_cascade")
+    made = row(engine, "SELECT mesh_generation FROM part_jobs WHERE id = :id", id=at_asset_gate)[0]
+    assert (made["pipeline_type"], made["source"]) == ("1024_cascade", "gate")
 
 
 def test_an_image_from_elsewhere_is_refused(client, engine: Engine, at_asset_gate: UUID) -> None:
@@ -221,6 +226,8 @@ def test_back_to_the_concept_gate_edits_this_image_and_reuses_the_part(
 def test_the_asset_gate_shows_the_new_controls(client, at_asset_gate: UUID) -> None:
     page = client.get("/gates/asset").get_data(as_text=True)
     assert "Back to the concept gate" in page and "1024_cascade" in page and "Mesh from" in page
+    assert '<option value="1024">' in page  # every resolution the study compares
+    assert "made with the provider&#39;s default" in page
 
 
 def test_the_concept_gate_shows_the_last_rounds_note_and_prefills_the_prompt(

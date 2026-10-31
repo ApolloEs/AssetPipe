@@ -89,7 +89,33 @@ def usd(amount: float | None) -> str:
     return f"{sign}${amount:,.2f}"
 
 
+# Where a mesh's generation settings came from (generation.resolve)
+_SOURCES = {
+    "gate": "asked at the asset gate",
+    "job": "the job's setting",
+    "profile": "the profile's setting",
+    "default": "the default",
+}
+
+
+def made_with(record: Mapping[str, Any] | None) -> str:
+    """A mesh's settings and measurements as one line:
+    "1024_cascade (the job's setting) · 3.2M faces sampled · 14.1 GB VRAM"."""
+    if not record:
+        return "not recorded"
+    setting = record.get("pipeline_type") or "the provider's default"
+    source = _SOURCES.get(record.get("source"))
+    parts = [f"{setting} ({source})" if source and record.get("pipeline_type") else setting]
+    faces = record.get("sampled_faces")
+    if faces:
+        parts.append(f"{faces / 1e6:.1f}M faces sampled" if faces >= 1e6 else f"{faces:,} faces sampled")
+    if record.get("peak_vram_gb"):
+        parts.append(f"{record['peak_vram_gb']:.1f} GB VRAM")
+    return " · ".join(parts)
+
+
 FILTERS = {
+    "made_with": made_with,
     "filesize": filesize,
     "usd": usd,
     "slug": slug,

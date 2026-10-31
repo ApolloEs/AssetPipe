@@ -8,6 +8,8 @@ mesh arrived, unrepaired.
 
 from __future__ import annotations
 
+import dataclasses
+import json
 import shutil
 from pathlib import Path
 from uuid import UUID
@@ -17,7 +19,7 @@ import pytest
 import trimesh
 from sqlalchemy import Engine, text
 
-from assetpipe.config import Settings
+from assetpipe.config import PROJECT_ROOT, Settings
 from assetpipe.providers.base import MeshParams, RawMesh
 from assetpipe.providers.fixture import LocalFixtureProvider
 from assetpipe.queue.tasks import NewTask, enqueue, register_worker
@@ -181,10 +183,12 @@ class SeedRecorder:
         self.model_version = inner.model_version
         self.seeds: list[int] = []
         self.targets: list[int | None] = []
+        self.pipeline_types: list[str | None] = []
 
     def generate_mesh(self, image: Path, params: MeshParams, out_dir: Path) -> RawMesh:
         self.seeds.append(params.seed)
         self.targets.append(params.target_triangles)
+        self.pipeline_types.append(params.pipeline_type)
         return self.inner.generate_mesh(image, params, out_dir)
 
 
@@ -239,3 +243,111 @@ def test_an_unreadable_mesh_fails_the_attempt(
     assert task.status == "queued"  # retried after backoff
     assert "unreadable mesh" in task.last_error
     assert part_row(engine, part_job_id).status == "GENERATING"
+
+
+# --- generation settings (decision 0010) ---------------------------------------------
+
+
+def made_with(engine: Engine, part_job_id: UUID) -> dict:
+    with engine.connect() as conn:
+        return conn.execute(
+            text("SELECT mesh_generation FROM part_jobs WHERE id = :id"), {"id": part_job_id}
+        ).scalar_one()
+
+
+def set_job_generation(engine: Engine, job_id: UUID, values: dict) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE jobs SET generation = CAST(:g AS jsonb) WHERE id = :id"),
+            {"g": json.dumps(values), "id": job_id},
+        )
+
+
+def test_without_any_setting_the_provider_s_default_is_recorded(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, part_job_id: UUID, mesh_task: UUID
+) -> None:
+    # The committed prop profile names a trellis2 setting, none for the fixture
+    recorder = SeedRecorder(provider)
+    run_mesh(engine, settings, recorder)
+    assert recorder.pipeline_types == [None]
+    assert made_with(engine, part_job_id) == {"source": "default", "seed": 42, "target_triangles": 30000}
+
+
+def test_the_job_s_setting_reaches_the_provider_and_is_recorded(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, job_id: UUID,
+    part_job_id: UUID, mesh_task: UUID,
+) -> None:
+    set_job_generation(engine, job_id, {"pipeline_type": "1024"})
+    recorder = SeedRecorder(provider)
+    run_mesh(engine, settings, recorder)
+    assert recorder.pipeline_types == ["1024"]
+    assert made_with(engine, part_job_id) == {
+        "pipeline_type": "1024", "source": "job", "seed": 42, "target_triangles": 30000,
+    }
+
+
+def test_the_profile_s_setting_applies_when_the_job_names_none(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, part_job_id: UUID,
+    mesh_task: UUID, tmp_path: Path,
+) -> None:
+    profiles = tmp_path / "profiles"
+    profiles.mkdir()
+    prop = (PROJECT_ROOT / "profiles" / "prop.yaml").read_text(encoding="utf-8")
+    # The committed file ends inside its generation block: one more provider
+    (profiles / "prop.yaml").write_text(prop + '  fixture:\n    pipeline_type: "1024_cascade"\n', encoding="utf-8")
+    recorder = SeedRecorder(provider)
+    run_mesh(engine, dataclasses.replace(settings, profiles_dir=profiles), recorder)
+    assert recorder.pipeline_types == ["1024_cascade"]
+    assert made_with(engine, part_job_id)["source"] == "profile"
+
+
+def test_an_asset_gate_regenerate_overrides_the_job_s_setting(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, job_id: UUID,
+    part_job_id: UUID, mesh_task: UUID, record_decision,
+) -> None:
+    set_job_generation(engine, job_id, {"pipeline_type": "1024"})
+    record_decision(
+        job_id, gate="asset", decision="regenerate", part_job_id=part_job_id,
+        subject={"raw_mesh": "tasks/x/1/raw.glb", "raw_tri_count": 12, "pipeline_type": "512"},
+    )
+    recorder = SeedRecorder(provider)
+    run_mesh(engine, settings, recorder)
+    assert recorder.pipeline_types == ["512"]
+    assert made_with(engine, part_job_id) | {"seed": None} == {
+        "pipeline_type": "512", "source": "gate", "seed": None, "target_triangles": 30000,
+    }
+
+
+def test_a_regenerate_without_a_choice_falls_back_to_the_job(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, job_id: UUID,
+    part_job_id: UUID, mesh_task: UUID, record_decision,
+) -> None:
+    set_job_generation(engine, job_id, {"pipeline_type": "1024"})
+    record_decision(
+        job_id, gate="asset", decision="regenerate", part_job_id=part_job_id,
+        subject={"raw_mesh": "tasks/x/1/raw.glb", "raw_tri_count": 12, "pipeline_type": None},
+    )
+    run_mesh(engine, settings, provider)
+    assert made_with(engine, part_job_id)["source"] == "job"
+
+
+class MeasuringProvider(SeedRecorder):
+    """Reports its own default and what it measured, as trellis2 does."""
+
+    STATS = {"sampled_faces": 1_200_000, "sample_seconds": 20.5, "export_seconds": 9.1, "peak_vram_gb": 11.3}
+
+    def generate_mesh(self, image: Path, params: MeshParams, out_dir: Path) -> RawMesh:
+        raw = super().generate_mesh(image, params, out_dir)
+        return dataclasses.replace(
+            raw, settings={"pipeline_type": params.pipeline_type or "512"}, stats=dict(self.STATS)
+        )
+
+
+def test_the_provider_s_default_and_measurements_are_recorded(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, part_job_id: UUID, mesh_task: UUID
+) -> None:
+    run_mesh(engine, settings, MeasuringProvider(provider))
+    assert made_with(engine, part_job_id) == {
+        "pipeline_type": "512", "source": "default", "seed": 42, "target_triangles": 30000,
+        **MeasuringProvider.STATS,
+    }

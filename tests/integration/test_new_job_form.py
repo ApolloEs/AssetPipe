@@ -56,6 +56,14 @@ def test_a_valid_form_creates_the_job_and_shows_its_page(client, engine: Engine)
     assert "Job submitted" in client.get(response.headers["Location"]).get_data(as_text=True)
 
 
+def test_a_resolution_chosen_on_the_form_is_the_job_s_setting(client, engine: Engine) -> None:
+    assert client.post("/jobs/new", data=form(pipeline_type="1024")).status_code == 303
+    assert client.post("/jobs/new", data=form(pipeline_type="")).status_code == 303
+    with engine.connect() as conn:
+        stored = conn.execute(text("SELECT generation FROM jobs ORDER BY created_at")).scalars().all()
+    assert stored == [{"pipeline_type": "1024"}, None]  # empty: as the profile says
+
+
 def test_no_profile_leaves_it_to_the_classifier(client, engine: Engine) -> None:
     assert client.post("/jobs/new", data=form(profile="", mode="unspecified")).status_code == 303
     (job,) = jobs(engine)

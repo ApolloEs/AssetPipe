@@ -11,7 +11,8 @@ workdir, and maps failures onto the provider errors the queue understands.
     POST /edit      {image, instruction, prompt, n, seed}   -> the same
     POST /views     {image, prompt, views, seed}             -> the same, each image with its view
     POST /mesh      {image, seed, target_triangles, pipeline_type}
-                                               -> GLB bytes; X-GPU-Seconds, X-Versions headers
+                                               -> GLB bytes; X-GPU-Seconds, X-Versions,
+                                                  X-Mesh-Stats headers
 
 The server runs one request at a time, so a request may wait for another job's;
 the timeouts allow for that.
@@ -61,6 +62,7 @@ class Trellis2Provider:
 
     def __init__(self, base_url: str, pipeline_type: str, output_licence: str) -> None:
         self.base_url = base_url.rstrip("/")
+        # The resolution when neither the job nor its profile names one
         self.pipeline_type = pipeline_type
         self.output_licence = output_licence
         self._versions: dict[str, str] | None = None
@@ -72,11 +74,12 @@ class Trellis2Provider:
 
     @property
     def model_version(self) -> str:
-        """Every model's exact revision, the TRELLIS.2 setting and the concept
-        prompt template: what a job's provenance needs to be reproducible."""
+        """Every model's exact revision and the concept prompt template: what a
+        job's provenance needs to be reproducible, with each mesh's settings
+        (part_jobs.mesh_generation)."""
         if self._versions is None:
             self._versions = self._get("/health", HEALTH_TIMEOUT_SECONDS)["versions"]
-        return version_string(self._versions, self.pipeline_type)
+        return version_string(self._versions)
 
     def generate_concepts(self, prompt: str, n: int, seed: int, out_dir: Path) -> list[ConceptImage]:
         if not 1 <= n <= MAX_CONCEPTS:
@@ -125,11 +128,12 @@ class Trellis2Provider:
         return saved
 
     def generate_mesh(self, image: Path, params: MeshParams, out_dir: Path) -> RawMesh:
+        pipeline_type = params.pipeline_type or self.pipeline_type
         body = {
             "image": _b64(image),
             "seed": params.seed,
             "target_triangles": params.target_triangles,
-            "pipeline_type": params.pipeline_type or self.pipeline_type,
+            "pipeline_type": pipeline_type,
         }
         data, headers = self._request("POST", "/mesh", body, MESH_TIMEOUT_SECONDS)
         if data[:4] != b"glTF":
@@ -140,12 +144,19 @@ class Trellis2Provider:
                 self._versions = json.loads(headers["X-Versions"])
             if headers.get("X-Noncommercial") is not None:
                 self._noncommercial = json.loads(headers["X-Noncommercial"])
+            # Servers from before decision 0010 send none: nothing measured
+            stats = json.loads(headers.get("X-Mesh-Stats") or "{}")
         except ValueError:
             raise ProviderError("the GPU server's mesh reply has malformed headers") from None
+        if not isinstance(stats, dict):
+            raise ProviderError("the GPU server's mesh reply has malformed headers")
         out_dir.mkdir(parents=True, exist_ok=True)
         path = out_dir / "raw.glb"
         path.write_bytes(data)
-        return RawMesh(path=path, gpu_seconds=gpu_seconds, up_axis=UP_AXIS)
+        return RawMesh(
+            path=path, gpu_seconds=gpu_seconds, up_axis=UP_AXIS,
+            settings={"pipeline_type": pipeline_type}, stats=stats,
+        )
 
     def capabilities(self) -> ProviderCapabilities:
         return ProviderCapabilities(
@@ -218,11 +229,12 @@ class Trellis2Provider:
             raise ProviderUnavailable(f"GPU server did not answer {method} {path} within {timeout:.0f}s") from None
 
 
-def version_string(versions: dict[str, str], pipeline_type: str) -> str:
-    """One line for jobs.provider_model_version: each component and its revision."""
+def version_string(versions: dict[str, str]) -> str:
+    """One line for jobs.provider_model_version: each component and its revision.
+    The resolution is a per-mesh setting, recorded on the part instead."""
     parts = [f"{name}@{versions[name]}" for name in sorted(versions) if name != "template"]
     template = versions.get("template", "?")
-    return f"trellis2[{pipeline_type}] " + " ".join(parts) + f" concept-template@{template}"
+    return "trellis2 " + " ".join(parts) + f" concept-template@{template}"
 
 
 def _b64(path: Path) -> str:

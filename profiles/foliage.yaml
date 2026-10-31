@@ -24,3 +24,9 @@ keywords: [tree, bush, shrub, plant, pine, palm, oak, birch, willow, fern,
 relaxed:
   - C1  # manifold: crossed leaf cards share edges
   - C4  # winding: single-sided planes have no consistent "outside"
+
+# How each provider is asked to make foliage: the default a job's own setting
+# overrides. TRELLIS.2's resolution: "512", "1024" or "1024_cascade" (decision 0010).
+generation:
+  trellis2:
+    pipeline_type: "512"

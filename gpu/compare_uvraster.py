@@ -202,7 +202,7 @@ def main() -> None:
     for n, prompt in enumerate(PROMPTS):
         png = base64.b64decode(models.concepts(prompt, 1, args.seed)[0]["png"])
         (args.out / f"{n}-concept.png").write_bytes(png)
-        mesh = models.generate(png, args.seed, args.pipeline_type)
+        mesh, _ = models.generate(png, args.seed, args.pipeline_type)
         if n == 0:  # the first export compiles kernels: not timed
             export(models, mesh, TARGETS[0], args.out, nvdiffrast)
             export(models, mesh, TARGETS[0], args.out, uvraster)

@@ -25,6 +25,7 @@ from werkzeug.datastructures import ImmutableMultiDict
 from werkzeug.wrappers import Response
 
 from assetpipe.contract.profile import ProfileError, list_profiles, load_profile
+from assetpipe.generation import TRELLIS_PIPELINE_TYPES
 from assetpipe.queue.tasks import NewTask, enqueue
 from assetpipe.web import services
 
@@ -104,7 +105,7 @@ CONCEPT_COLUMNS = """
     suggestion_reason, classifier_status, classifier_version
 """
 MAX_INSTRUCTION = 500
-PIPELINE_TYPES = ("512", "1024_cascade")  # what the asset gate offers a regenerate
+PIPELINE_TYPES = TRELLIS_PIPELINE_TYPES  # what the asset gate offers a regenerate
 
 
 def can_edit(provider_name: str) -> bool:
@@ -344,7 +345,8 @@ def _accept_concept(
         text(
             """
             UPDATE part_jobs SET source_image_path = :chosen, status = 'GENERATING',
-                   raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL
+                   raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL,
+                   mesh_generation = NULL
             WHERE job_id = :id AND status = 'GENERATING'
             RETURNING id
             """
@@ -451,6 +453,7 @@ def asset_gate() -> str:
             text(
                 """
                 SELECT p.id, p.job_id, p.raw_mesh_path, p.raw_tri_count, p.raw_up_axis, p.source_image_path,
+                       p.mesh_generation,
                        j.prompt, j.profile, j.provider, j.declared_size_meters, j.selected_concept_path,
                        j.concept_paths, j.concept_views
                 FROM part_jobs p JOIN jobs j ON j.id = p.job_id
@@ -479,7 +482,7 @@ def decide_asset(part_id: UUID) -> Response:
             part = conn.execute(
                 text(
                     """
-                    SELECT p.job_id, p.status, p.raw_mesh_path, p.raw_tri_count, p.raw_up_axis,
+                    SELECT p.job_id, p.status, p.raw_mesh_path, p.raw_tri_count, p.raw_up_axis, p.mesh_generation,
                            p.source_image_path, j.prompt, j.provider, j.concept_paths, j.concept_views
                     FROM part_jobs p JOIN jobs j ON j.id = p.job_id WHERE p.id = :id FOR UPDATE OF p
                     """
@@ -497,6 +500,11 @@ def decide_asset(part_id: UUID) -> Response:
                 "provider_up_axis": part.raw_up_axis,  # None: the provider did not know
                 "source": part.source_image_path,  # the image this mesh was made from
             }
+            if part.mesh_generation is not None:
+                # What this mesh was made with: the part's own record is
+                # cleared by a regenerate, this one is kept. Meshes from
+                # before migration 0011 have none.
+                subject["mesh_generation"] = part.mesh_generation
             up_axis = None
             if decision == "accept":
                 up_axis = _chosen_up_axis(form, part.raw_up_axis)
@@ -532,7 +540,8 @@ def decide_asset(part_id: UUID) -> Response:
                     text(
                         """
                         UPDATE part_jobs SET status = 'GENERATING', source_image_path = :source,
-                               raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL
+                               raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL,
+                               mesh_generation = NULL
                         WHERE id = :id
                         """
                     ),
@@ -545,7 +554,8 @@ def decide_asset(part_id: UUID) -> Response:
                     text(
                         """
                         UPDATE part_jobs SET status = 'GENERATING',
-                               raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL
+                               raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL,
+                               mesh_generation = NULL
                         WHERE id = :id
                         """
                     ),

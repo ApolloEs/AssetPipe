@@ -8,6 +8,11 @@ everything after the asset gate works on the file, not the generator.
 It enqueues nothing: the asset gate creates the normalize task when a human
 accepts. Each asset-gate regenerate shifts the seed (mesh_seed).
 
+The generation settings (TRELLIS.2's resolution) come from the asset gate's
+regenerate, the job, or its profile, in that order (generation.resolve). What
+the mesh was actually made with, and what the generator measured, is recorded
+on the part (part_jobs.mesh_generation), so a study can compare settings.
+
 The provider is asked for a mesh near the profile's budget (TARGET_SHARE of
 it). A generator that can decimate its own output cleanly (TRELLIS.2's
 exporter can) then leaves normalize a gentle trim instead of a tenfold cut,
@@ -17,12 +22,14 @@ ignores the hint; normalize enforces the budget either way.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from pathlib import Path
 
 import trimesh
 from sqlalchemy import Connection, text
 
+from assetpipe import generation
 from assetpipe.contract.profile import load_profile
 from assetpipe.costs.gpu import record_gpu_seconds
 from assetpipe.providers.base import MeshParams, Provider, ProviderError
@@ -66,7 +73,7 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
             part = conn.execute(
                 text(
                     """
-                    SELECT p.source_image_path, j.provider, j.seed, j.profile,
+                    SELECT p.source_image_path, j.provider, j.seed, j.profile, j.generation,
                            (SELECT count(*) FROM gate_decisions d
                             WHERE d.part_job_id = p.id AND d.gate = 'asset'
                               AND d.decision = 'regenerate') AS regenerations,
@@ -82,20 +89,27 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
             ).one()
 
         provider = provider_for(providers, part.provider)
-        budget = load_profile(part.profile, ctx.settings.profiles_dir).max_triangles
-        raw = provider.generate_mesh(
-            ctx.absolute(part.source_image_path),
-            MeshParams(
-                seed=mesh_seed(part.seed, part.regenerations),
-                target_triangles=round(budget * TARGET_SHARE),
-                pipeline_type=part.pipeline_type,
-            ),
-            ctx.workdir,
+        profile = load_profile(part.profile, ctx.settings.profiles_dir)
+        settings, source = generation.resolve(
+            gate={"pipeline_type": part.pipeline_type} if part.pipeline_type else None,
+            job=part.generation,
+            profile=profile.generation.get(part.provider),
         )
+        params = MeshParams(
+            seed=mesh_seed(part.seed, part.regenerations),
+            target_triangles=round(profile.max_triangles * TARGET_SHARE),
+            pipeline_type=settings.get("pipeline_type"),
+        )
+        raw = provider.generate_mesh(ctx.absolute(part.source_image_path), params, ctx.workdir)
         ctx.check()
         triangles = count_triangles(raw.path)
         ctx.check()  # measuring a large mesh takes a moment
         raw_path = ctx.relative(raw.path)
+        # What the provider says it used wins: it fills in its own defaults
+        made_with = {
+            **settings, **raw.settings, "source": source,
+            "seed": params.seed, "target_triangles": params.target_triangles, **raw.stats,
+        }
 
         def apply(conn: Connection) -> None:
             # Only a part still waiting for its mesh moves on. A part rejected
@@ -107,6 +121,7 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
                         raw_mesh_path = :path,
                         raw_tri_count = :triangles,
                         raw_up_axis = :up_axis,
+                        mesh_generation = CAST(:made_with AS jsonb),
                         status = 'ASSET_REVIEW'
                     WHERE id = :id AND status = 'GENERATING'
                     """
@@ -114,6 +129,7 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
                 {
                     "path": raw_path,
                     "triangles": triangles,
+                    "made_with": json.dumps(made_with),
                     # NULL when the provider does not know: the gate then asks.
                     "up_axis": raw.up_axis,
                     "id": ctx.lease.part_job_id,

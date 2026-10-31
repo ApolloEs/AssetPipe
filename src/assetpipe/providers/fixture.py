@@ -122,7 +122,9 @@ class LocalFixtureProvider:
     def generate_mesh(
             self, image: Path, params: MeshParams, out_dir: Path
     ) -> RawMesh:
-        # Params is ignored, a fixture mesh is the same whatever the seed or budget
+        # Params is ignored, a fixture mesh is the same whatever the seed or budget.
+        # The settings are still reported as used, so the flow that records
+        # them can be rehearsed offline.
         self._simulate("mesh generation")
         asset = self._asset_for_image(image)
         if not asset.raw_mesh.exists():
@@ -133,7 +135,8 @@ class LocalFixtureProvider:
         out_dir.mkdir(parents=True, exist_ok=True)
         target = out_dir / "raw.glb"
         shutil.copyfile(asset.raw_mesh, target)
-        return RawMesh(path=target, up_axis=self._known_up_axis(asset))
+        settings = {"pipeline_type": params.pipeline_type} if params.pipeline_type else {}
+        return RawMesh(path=target, up_axis=self._known_up_axis(asset), settings=settings)
 
     def capabilities(self) -> ProviderCapabilities:
         return ProviderCapabilities(

@@ -21,6 +21,7 @@ from werkzeug.datastructures import ImmutableMultiDict
 from werkzeug.wrappers import Response
 
 from assetpipe.contract.profile import list_profiles
+from assetpipe.generation import TRELLIS_PIPELINE_TYPES
 from assetpipe.web import services
 from assetpipe.web.api import DEFAULT_PROVIDER, submit_job, validate
 
@@ -45,6 +46,9 @@ def _body(form: ImmutableMultiDict) -> dict[str, Any]:
             body["declared_size_meters"] = size
     if form.get("provider"):
         body["provider"] = form["provider"]
+    # Empty: the confirmed profile's resolution
+    if form.get("pipeline_type"):
+        body["generation"] = {"pipeline_type": form["pipeline_type"]}
     seed = form.get("seed", "").strip()
     if seed:
         try:
@@ -64,6 +68,7 @@ def _render(values: dict[str, str], errors: list[str], status: int = 200) -> tup
         profiles=list_profiles(svc.settings.profiles_dir),
         providers=sorted(svc.providers),
         fixture_names=getattr(default, "asset_names", None),
+        pipeline_types=TRELLIS_PIPELINE_TYPES,
     ), status
 
 

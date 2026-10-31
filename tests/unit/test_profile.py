@@ -22,6 +22,7 @@ from assetpipe.contract.profile import (
     load_profile,
     parse_profile,
 )
+from assetpipe.generation import TRELLIS_PIPELINE_TYPES
 
 VALID = {
     "name": "prop",
@@ -36,10 +37,11 @@ def test_the_committed_prop_profile_loads() -> None:
     profile = load_profile("prop", PROJECT_ROOT / "profiles")
     assert "crate" in profile.keywords
     # the fingerprint is not part of equality
-    assert replace(profile, keywords=()) == Profile(**VALID)
+    assert replace(profile, keywords=(), generation={}) == Profile(**VALID)
     assert profile.relaxed == ()  # a solid prop relaxes nothing
+    assert profile.generation["trellis2"]["pipeline_type"] in TRELLIS_PIPELINE_TYPES
     # What the Blender job file receives: every contract setting, but no
-    # fingerprint and no classifier keywords.
+    # fingerprint, no classifier keywords and no generation settings.
     assert profile.to_json() == {**VALID, "relaxed": []}
 
 
@@ -69,6 +71,13 @@ def test_the_committed_prop_profile_loads() -> None:
         ({"keywords": ["pine tree"]}, "keywords must be a list of lower-case words"),
         ({"keywords": [1]}, "keywords must be a list of lower-case words"),
         ({"keywords": ["tree", "tree"]}, "keywords lists a word twice"),
+        ({"generation": "512"}, "generation must be a mapping"),
+        ({"generation": {"trellis3": {}}}, "provider 'trellis3' takes no generation settings"),
+        ({"generation": {"trellis2": "512"}}, "generation must be an object of settings"),
+        ({"generation": {"trellis2": {"resolution": "512"}}}, "unknown generation setting 'resolution'"),
+        # unquoted in YAML, 512 is a number: the message shows the quotes
+        ({"generation": {"trellis2": {"pipeline_type": 512}}}, "pipeline_type must be one of '512'"),
+        ({"generation": {"trellis2": {"pipeline_type": "1536_cascade"}}}, "pipeline_type must be one of"),
     ],
 )
 def test_invalid_profiles_are_refused(change: dict, message: str) -> None:
@@ -81,6 +90,12 @@ def test_invalid_profiles_are_refused(change: dict, message: str) -> None:
 def test_texture_size_defaults_when_left_out() -> None:
     data = {k: v for k, v in VALID.items() if k != "texture_size"}
     assert parse_profile(data, expected_name="prop").texture_size == 1024
+
+
+def test_generation_settings_are_optional_and_kept_per_provider() -> None:
+    assert parse_profile(VALID, expected_name="prop").generation == {}
+    data = {**VALID, "generation": {"trellis2": {"pipeline_type": "1024_cascade"}}}
+    assert parse_profile(data, expected_name="prop").generation == {"trellis2": {"pipeline_type": "1024_cascade"}}
 
 
 def test_the_committed_foliage_profile_relaxes_only_solid_clauses() -> None:
