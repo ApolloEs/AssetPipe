@@ -507,3 +507,139 @@ def test_p1_an_unreadable_file_fails() -> None:
     from assetpipe.contract.clauses.optimized import p1_triangles_preserved
 
     assert not p1_triangles_preserved({}, normalized_triangles=12).passed
+
+
+# --- the LOD chain (D4) and results per level ----------------------------------------------
+
+CHAIN = dataclasses.replace(PROFILE, texture_size=1024, lods=(1.0, 0.5, 0.25))
+
+
+def test_lod_targets_halve_the_texture_and_stop_at_the_floor() -> None:
+    from assetpipe.contract.clauses.lods import MIN_LEVEL_TRIANGLES, Target, lod_targets
+
+    assert lod_targets(19072, CHAIN) == [Target(1, 0.5, 9536, 512), Target(2, 0.25, 4768, 256)]
+    # 600 triangles: LOD1 has 300, LOD2 would have 150, under the floor
+    assert MIN_LEVEL_TRIANGLES == 200
+    assert lod_targets(600, CHAIN) == [Target(1, 0.5, 300, 512)]
+    assert lod_targets(300, CHAIN) == []  # LOD1 would already be too small
+    assert lod_targets(19072, PROFILE) == []  # one level: no chain
+
+
+BOX = ((-0.5, 0.0, -0.5), (0.5, 1.0, 0.5))  # LOD0's box: a 1 m cube on the ground
+
+
+def lod0_level(triangles: int = 19072):
+    from assetpipe.contract.clauses.lods import Level
+
+    return Level(0, triangles, 1024, *BOX)
+
+
+def chain_levels(*levels: tuple):
+    """(level, triangles, texture px), and optionally its box; LOD0's when left out."""
+    from assetpipe.contract.clauses.lods import Level
+
+    return [Level(*level) if len(level) == 5 else Level(*level, *BOX) for level in levels]
+
+
+def test_d4_a_chain_near_its_targets_passes() -> None:
+    from assetpipe.contract.clauses.lods import d4_lod_chain
+
+    # 9% under and 5% over their targets of 9536 and 4768
+    result = d4_lod_chain(lod0_level(), chain_levels((1, 8678, 512), (2, 5006, 256)), CHAIN)
+    assert result.passed, result.detail["problems"]
+    assert result.severity == "hard" and result.lod == 0
+    assert [e["triangles"] for e in result.detail["expected"]] == [9536, 4768]
+    assert result.detail["measured"][0] == {
+        "level": 1, "triangles": 8678, "texture_px": 512, "outside": 0.0, "inside": 0.0,
+    }
+
+
+def test_d4_without_a_chain_passes_with_no_levels() -> None:
+    from assetpipe.contract.clauses.lods import d4_lod_chain
+
+    assert d4_lod_chain(lod0_level(), [], PROFILE).passed
+
+
+def test_d4_a_level_a_little_smaller_than_lod0_passes() -> None:
+    """Simplifying loses a little at the edges: 2.7% of the size on real foliage."""
+    from assetpipe.contract.clauses.lods import d4_lod_chain
+
+    shrunk = ((-0.5, 0.0, -0.473), (0.49, 0.98, 0.5))
+    result = d4_lod_chain(lod0_level(), chain_levels((1, 9500, 512, *shrunk), (2, 4800, 256)), CHAIN)
+    assert result.passed, result.detail["problems"]
+    assert result.detail["measured"][0]["inside"] == 0.027
+
+
+@pytest.mark.parametrize(
+    ("levels", "problem"),
+    [
+        (((1, 9500, 512),), "LOD2 is missing"),
+        (((1, 9500, 512), (2, 4800, 256), (3, 2400, 128)), "LOD3 was not asked for"),
+        (((1, 8000, 512), (2, 4800, 256)), "16% from its target of 9536"),
+        (((1, 9500, 1024), (2, 4800, 256)), "LOD1's textures are 1024 px, not 512 px"),
+        (((1, 9500, 512), (2, 0, 0)), "LOD2's textures are 0 px"),
+        # Moved up 2 cm: placed again, or the wrong file
+        (((1, 9500, 512, (-0.5, 0.02, -0.5), (0.5, 1.02, 0.5)), (2, 4800, 256)),
+         "LOD1 reaches 2.0% of the size outside LOD0's box"),
+        # Its top 8 cm gone: a part lost
+        (((1, 9500, 512), (2, 4800, 256, (-0.5, 0.0, -0.5), (0.5, 0.92, 0.5))),
+         "LOD2 has lost 8.0% of the size at one side, more than 5%"),
+    ],
+)
+def test_d4_names_what_breaks_the_chain(levels: tuple, problem: str) -> None:
+    from assetpipe.contract.clauses.lods import d4_lod_chain
+
+    result = d4_lod_chain(lod0_level(), chain_levels(*levels), CHAIN)
+    assert not result.passed
+    assert any(problem in p for p in result.detail["problems"]), result.detail["problems"]
+
+
+def test_d4_a_level_no_cheaper_than_the_one_above_fails() -> None:
+    from assetpipe.contract.clauses.lods import d4_lod_chain
+
+    # A LOD0 under the floor's reach still has targets; here a tiny LOD0 whose
+    # levels are within 10% but do not decrease.
+    profile = dataclasses.replace(CHAIN, lods=(1.0, 0.95))
+    result = d4_lod_chain(lod0_level(1000), chain_levels((1, 1000, 512)), profile)
+    assert not result.passed
+    assert any("not fewer than the level above (1000)" in p for p in result.detail["problems"])
+
+
+def test_a_level_is_measured_from_its_file(tmp_path: Path) -> None:
+    from assetpipe.contract.clauses.lods import Level
+
+    asset = load_asset(write(unwrapped(resting_box()), tmp_path / "lod1.glb"))
+    level = Level.measure(1, asset)
+    assert (level.level, level.triangles) == (1, len(asset.faces))
+    assert level.low == tuple(float(v) for v in asset.bounds[0])
+    assert level.texture_size == max(max(size) for size in asset.image_sizes)
+
+
+def test_a_level_leaves_placement_to_lod0(tmp_path: Path) -> None:
+    """A1 and B1 judge where the asset sits and how big it is: a level keeps
+    LOD0's origin and scale, so they run on LOD0 only and D4 checks the level."""
+    asset = load_asset(write(unwrapped(resting_box()), tmp_path / "lod1.glb"))
+    at_lod0 = {r.clause for r in check_mesh(asset, PROFILE, EXPECT)}
+    at_lod1 = {r.clause for r in check_mesh(asset, PROFILE, EXPECT, lod=1)}
+    assert {"A1", "B1"} <= at_lod0
+    assert at_lod0 - at_lod1 == {"A1", "B1"}
+
+
+def test_every_result_of_a_level_carries_it(tmp_path: Path) -> None:
+    from assetpipe.contract.report import Verdict
+
+    path = write(unwrapped(resting_box()), tmp_path / "lod2.glb")
+    results = check_mesh(load_asset(path), PROFILE, EXPECT, lod=2)
+    assert {r.lod for r in results} == {2}
+    assert Verdict(tuple(results)).summary() == "passed"
+
+
+def test_the_verdict_names_the_level_that_failed() -> None:
+    from assetpipe.contract.report import ClauseResult, Verdict
+
+    lod0 = ClauseResult("C1", "manifold", "hard", True)
+    lod2 = ClauseResult("C1", "manifold", "hard", False, lod=2)
+    warned = ClauseResult("C5", "watertight", "warning", False, lod=1)
+    assert lod2.label == "C1 (LOD2)" and lod0.label == "C1"
+    assert Verdict((lod0, lod2, warned)).summary() == "quarantined: C1 manifold (LOD2)"
+    assert Verdict((lod0, warned)).summary() == "passed with warnings: C5 (LOD1)"

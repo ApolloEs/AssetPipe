@@ -185,6 +185,33 @@ def test_a_relaxed_clause_is_counted_apart_from_its_hard_runs(
     assert (clauses["failed_hard"], clauses["failed_warning"]) == ([1], [1])
 
 
+def test_the_cheaper_levels_are_counted_on_their_own_rows(
+    client, job_id: UUID, part_job_id: UUID, add_results
+) -> None:
+    """A clause that fails only on LOD1 or LOD2 shows apart from LOD0's runs (decision 0011)."""
+    add_results(job_id, part_job_id, [
+        ("E2", "hard", True, {}), ("E2", "hard", False, {}, 1), ("E2", "hard", True, {}, 2),
+    ])
+
+    clauses = chart_data(page(client))["clauses"]
+    counts = dict(zip(clauses["labels"], zip(clauses["passed"], clauses["failed_hard"])))
+    assert counts == {"E2": (1, 0), "E2 (LOD1+)": (1, 1)}
+
+
+def test_a_quarantine_names_the_level_that_failed(
+    client, job_id: UUID, part_job_id: UUID, add_results, finish_part
+) -> None:
+    add_results(job_id, part_job_id, [
+        ("B1", "hard", True, {"title": "longest side matches declared size"}),
+        ("B1", "hard", False, {"title": "longest side matches declared size"}, 2),
+    ])
+    finish_part(job_id, part_job_id, "QUARANTINED")
+
+    quarantine = section(page(client), "quarantine-h")
+    assert '<strong class="mono">B1 (LOD2)</strong>' in quarantine
+    assert '<strong class="mono">B1</strong>' not in quarantine  # LOD0 passed
+
+
 def test_classifier_agreement_is_withheld_until_there_are_enough_jobs(engine: Engine, client) -> None:
     ran = {
         "classifier_status": "ok", "classifier_version": "v1", "confirmed_mode": "single",

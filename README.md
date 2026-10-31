@@ -49,7 +49,8 @@ with the gate.
   (shown from 30 jobs), and dollars per stage, per day and per GPU session.
   Refreshes every 15 seconds.
 - **Catalog** (`/catalog`): every asset that passed, with a turntable that spins
-  on hover, before/after numbers, what it cost, and GLB and FBX downloads.
+  on hover, before/after numbers, its number of LODs, what it cost, and GLB and
+  FBX downloads.
 - **Job page** (`/jobs/<id>`): one job's whole provenance: prompt, seed,
   provider and model version, every gate decision and its reason, each contract
   run clause by clause, the tasks and their errors, what it and each asset cost,
@@ -75,6 +76,34 @@ Generated files live in the `storage` volume, served by the web app under `/file
 
 The containers do not use the tool paths or `DATABASE_URL` from `.env`; those
 are for running on this machine without Docker (see `.env.example`).
+
+### What ships
+
+Each cataloged asset is a chain of detail levels, set per profile by `lods:`
+in `profiles/*.yaml` (decision 0011):
+
+| File | What it is |
+|---|---|
+| `asset.glb` | LOD0: the profile's whole triangle budget and texture size. The catalog's turntable shows this one. |
+| `asset_lod1.glb`, `asset_lod2.glb`, … | the cheaper levels: 50% and 25% of LOD0's triangles in both profiles. Each is LOD0 simplified by meshoptimizer (the simplifier inside gltfpack), unwrapped again and baked from the full-detail mesh at half the texture size of the level above. A level that would fall under 200 triangles is not made. |
+| `asset.fbx` | every level in one file: an empty `asset` holding `asset_LOD0`, `asset_LOD1`, … |
+
+Every level is judged by the contract as LOD0 is, apart from placement (A1
+origin, B1 size): a level keeps LOD0's origin and scale. A hard failure on any
+level quarantines the asset, with the level named. Clause D4 then checks the
+chain: each level within 10% of its target, fewer triangles than the level
+above, its texture size halved, and inside LOD0's bounding box, with no side
+more than 5% of the size short of it.
+
+In an engine:
+- **Unity** builds an LOD Group from the FBX's `_LOD0`, `_LOD1`, … names on
+  import.
+- **Unreal** reads the FBX's LOD group as the static mesh's LODs when *Import
+  Mesh LODs* is ticked in the FBX import options. Check that LOD0 is the
+  detailed one after import: Unreal has been reported to swap LOD0 and LOD1.
+- **Anything else**: import the GLBs one per level.
+
+The job page switches its viewer between the levels and offers each GLB on its own.
 
 ## Real generation on a rented GPU
 

@@ -24,6 +24,7 @@ import pytest
 from assetpipe.config import PROJECT_ROOT
 from assetpipe.contract import Expectation, check_mesh
 from assetpipe.contract.asset import load_asset
+from assetpipe.contract.clauses.lods import MIN_LEVEL_TRIANGLES, Level, d4_lod_chain
 from assetpipe.contract.profile import load_profile
 from assetpipe.contract.report import Verdict
 
@@ -60,10 +61,14 @@ def fixture(request, tmp_path_factory) -> dict:
         mp.setattr(dirty, "GENERATED", work)
         dirty.dirty(name)
 
+    levels = [work / f"normalized_lod{n}.glb" for n in range(1, len(profile.lods))]
     job = {
         "input": str(work / f"{name}.glb"),
         "output_glb": str(work / "normalized.glb"),
         "output_fbx": str(work / "normalized.fbx"),
+        "output_lods": [str(path) for path in levels],
+        "min_level_triangles": MIN_LEVEL_TRIANGLES,
+        "gltfpack": os.environ.get("GLTFPACK_BIN"),
         "result": str(work / "result.json"),
         "declared_size_meters": SIZE,
         "up_axis": dirty.up_axis_for(name),
@@ -82,6 +87,7 @@ def fixture(request, tmp_path_factory) -> dict:
         "name": name,
         "raw": Path(job["input"]),
         "normalized": Path(job["output_glb"]),
+        "levels": levels,
         "profile": profile,
         "expect": Expectation(declared_size_meters=SIZE, raw_up_axis=job["up_axis"]),
     }
@@ -96,6 +102,21 @@ def test_normalized_output_satisfies_the_contract(fixture: dict) -> None:
     # failures are not. Show which and why, so a failure explains itself.
     failed = {r.clause: r.detail for r in verdict.failed_hard}
     assert not verdict.quarantined, f"{fixture['name']}: {failed}"
+
+
+def test_every_level_of_the_chain_satisfies_the_contract(fixture: dict) -> None:
+    """Each level ships, so each meets the same contract as LOD0, and together they make a chain (D4)."""
+    lod0 = load_asset(fixture["normalized"])
+    results, measured = [], []
+    for level, path in enumerate(fixture["levels"], start=1):
+        asset = load_asset(path)
+        results += check_mesh(asset, fixture["profile"], fixture["expect"], lod=level)
+        measured.append(Level.measure(level, asset))
+    results.append(d4_lod_chain(Level.measure(0, lod0), measured, fixture["profile"]))
+    verdict = Verdict(tuple(results))
+    failed = {r.label: r.detail for r in verdict.failed_hard}
+    assert not verdict.quarantined, f"{fixture['name']}: {failed}"
+    assert len(fixture["levels"]) == len(fixture["profile"].lods) - 1
 
 
 def test_the_bake_satisfies_the_texturing_clauses(fixture: dict) -> None:

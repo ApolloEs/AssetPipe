@@ -1,7 +1,8 @@
 """Catalog stage: a verified, optimized part -> a finished catalog entry.
 
 Gathers what ships into this attempt's workdir (the only place a stage may
-write, so a lost lease deletes it all): the optimized GLB, the FBX, and a
+write, so a lost lease deletes it all): the optimized GLB, one more per level
+of its LOD chain, the FBX holding every level, and a
 Cycles turntable in the asset's own baked materials, rendered by
 blender/turntable.py and stitched into one strip. Then writes the assets row and finishes the part and the job.
 
@@ -53,7 +54,8 @@ def make_catalog_stage(providers: Mapping[str, Provider]) -> Stage:
                 text(
                     """
                     SELECT p.status, p.raw_mesh_path, p.raw_tri_count,
-                           p.normalized_fbx_path, p.optimized_glb_path, j.provider
+                           p.normalized_fbx_path, p.optimized_glb_path,
+                           p.normalized_lods, p.optimized_lods, j.provider
                     FROM part_jobs p JOIN jobs j ON j.id = p.job_id
                     WHERE p.id = :id
                     """
@@ -74,7 +76,8 @@ def make_catalog_stage(providers: Mapping[str, Provider]) -> Stage:
         fbx = ctx.workdir / "asset.fbx"
         shutil.copyfile(ctx.absolute(part.optimized_glb_path), glb)
         shutil.copyfile(ctx.absolute(part.normalized_fbx_path), fbx)
-        turntable = render_turntable(ctx, glb)
+        lods = _ship_levels(ctx, part.normalized_lods, part.optimized_lods)
+        turntable = render_turntable(ctx, glb)  # LOD0: the catalog shows the asset at its best
         ctx.check()
 
         entry = {
@@ -88,6 +91,7 @@ def make_catalog_stage(providers: Mapping[str, Provider]) -> Stage:
             "bytes_before": ctx.absolute(part.raw_mesh_path).stat().st_size,
             "bytes_after": glb.stat().st_size,
             "output_licence": licence,
+            "lods": None if lods is None else json.dumps(lods),
         }
 
         def apply(conn: Connection) -> None:
@@ -96,10 +100,10 @@ def make_catalog_stage(providers: Mapping[str, Provider]) -> Stage:
                     """
                     INSERT INTO assets (part_job_id, glb_path, fbx_path, thumbnail_path,
                                         tris_before, tris_after, bytes_before, bytes_after,
-                                        output_licence)
+                                        output_licence, lods)
                     VALUES (:part_job_id, :glb_path, :fbx_path, :thumbnail_path,
                             :tris_before, :tris_after, :bytes_before, :bytes_after,
-                            :output_licence)
+                            :output_licence, CAST(:lods AS jsonb))
                     """
                 ),
                 entry,
@@ -125,6 +129,29 @@ def make_catalog_stage(providers: Mapping[str, Provider]) -> Stage:
         return Outcome(apply=apply)  # the last stage: nothing comes after
 
     return catalog
+
+
+def _ship_levels(ctx: StageContext, normalized: list | None, optimized: list | None) -> list[dict] | None:
+    """Copy each optimized level after LOD0 beside asset.glb, and describe it.
+
+    None when the part has no levels on record (normalized before migration
+    0012), [] when it has none to ship (decision 0011).
+    """
+    if normalized is None or optimized is None:
+        return None
+    sizes = {made["level"]: made["texture_size"] for made in normalized}
+    shipped = []
+    for made in optimized:
+        path = ctx.workdir / f"asset_lod{made['level']}.glb"
+        shutil.copyfile(ctx.absolute(made["glb"]), path)
+        shipped.append({
+            "level": made["level"],
+            "glb_path": ctx.relative(path),
+            "triangles": triangle_count(read_gltf_json(path)),
+            "bytes": path.stat().st_size,
+            "texture_size": sizes.get(made["level"]),
+        })
+    return shipped
 
 
 def render_turntable(ctx: StageContext, glb: Path) -> Path:

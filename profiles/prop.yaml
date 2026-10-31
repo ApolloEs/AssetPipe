@@ -13,6 +13,9 @@ max_triangles: 20000
 max_texture_size: 2048
 texture_size: 1024      # what normalize bakes; at most max_texture_size
 max_file_bytes: 8388608   # 8 MiB. exceeding is a warning not a failure
+# The LOD chain, as shares of LOD0's triangles. Each level is baked at half the
+# texture of the level above: 1024, 512, 256 (decision 0011).
+lods: [1.0, 0.5, 0.25]
 
 # The offline keyword classifier suggests this profile when a prompt holds
 # these words (plurals match too). It is also its answer when nothing matches.

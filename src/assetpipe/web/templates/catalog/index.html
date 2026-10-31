@@ -33,7 +33,7 @@
         {% if a.warnings %}<span class="badge badge-attention" title="Warning clauses that failed">warnings: {{ a.warnings | join(', ') }}</span>{% endif %}
       </p>
       <dl class="before-after">
-        <div><dt>Triangles</dt><dd>{{ a.tris_before | thousands }} → <strong>{{ a.tris_after | thousands }}</strong></dd></div>
+        <div><dt>Triangles</dt><dd>{{ a.tris_before | thousands }} → <strong>{{ a.tris_after | thousands }}</strong>{% if a.lods %} <span class="muted">· {{ a.lods | length + 1 }} LODs</span>{% endif %}</dd></div>
         <div><dt>Size</dt><dd>{{ a.bytes_before | filesize }} → <strong>{{ a.bytes_after | filesize }}</strong></dd></div>
       </dl>
       <p class="downloads">

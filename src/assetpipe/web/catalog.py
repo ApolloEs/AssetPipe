@@ -118,7 +118,7 @@ def catalog() -> str:
                 SELECT a.part_job_id, p.job_id, j.prompt, j.profile, j.declared_size_meters,
                        a.glb_path, a.fbx_path, a.thumbnail_path,
                        a.tris_before, a.tris_after, a.bytes_before, a.bytes_after,
-                       a.output_licence, a.created_at,
+                       a.output_licence, a.lods, a.created_at,
                        ARRAY(
                            SELECT DISTINCT v.clause FROM validation_results v
                            WHERE v.part_job_id = a.part_job_id
@@ -196,7 +196,7 @@ def _parts(conn: Connection, job_id: UUID) -> list[Any]:
                    p.normalized_tri_count, p.mesh_generation, p.updated_at,
                    a.glb_path, a.fbx_path, a.thumbnail_path,
                    a.tris_before, a.tris_after, a.bytes_before, a.bytes_after,
-                   a.output_licence, a.created_at AS cataloged_at
+                   a.output_licence, a.lods, a.created_at AS cataloged_at
             FROM part_jobs p
             LEFT JOIN assets a ON a.part_job_id = p.id
             WHERE p.job_id = :id
@@ -214,12 +214,12 @@ def _runs(conn: Connection, part_ids: list[UUID]) -> dict[UUID, list[dict[str, A
     rows = conn.execute(
         text(
             """
-            SELECT v.part_job_id, v.task_id, t.stage, v.clause, v.severity, v.passed,
+            SELECT v.part_job_id, v.task_id, t.stage, v.clause, v.lod, v.severity, v.passed,
                    v.detail, v.profile, v.contract_version, v.created_at
             FROM validation_results v
             JOIN tasks t ON t.id = v.task_id
             WHERE v.part_job_id = ANY(:ids)
-            ORDER BY v.created_at, v.task_id, v.clause
+            ORDER BY v.created_at, v.task_id, v.lod, v.clause
             """
         ),
         {"ids": part_ids},

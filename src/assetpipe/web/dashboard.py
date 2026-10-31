@@ -160,13 +160,13 @@ def _quarantined(conn: Connection) -> list[dict[str, Any]]:
         text(
             """
             SELECT p.id AS part_id, p.job_id, p.updated_at, j.prompt, j.profile,
-                   v.clause, v.detail
+                   v.clause, v.lod, v.detail
             FROM part_jobs p
             JOIN jobs j ON j.id = p.job_id
             LEFT JOIN validation_results v
                    ON v.part_job_id = p.id AND NOT v.passed AND v.severity = 'hard'
             WHERE p.status = 'QUARANTINED'
-            ORDER BY p.updated_at DESC, v.clause
+            ORDER BY p.updated_at DESC, v.lod, v.clause
             """
         )
     ).mappings().all()
@@ -178,7 +178,11 @@ def _quarantined(conn: Connection) -> list[dict[str, Any]]:
             | {"failed": []},
         )
         if row["clause"] is not None:
-            part["failed"].append({"clause": row["clause"], "detail": row["detail"] or {}})
+            part["failed"].append({
+                "clause": row["clause"], "lod": row["lod"], "detail": row["detail"] or {},
+                # Which level refused it: a chain fails when any of its levels does (decision 0011)
+                "label": row["clause"] if not row["lod"] else f"{row['clause']} (LOD{row['lod']})",
+            })
     return list(parts.values())
 
 
@@ -201,22 +205,28 @@ def _clause_results(conn: Connection) -> list[dict[str, Any]]:
     """Runs and passes per clause and severity, under the current contract only.
 
     Severity is part of the key: a clause a profile relaxes is recorded as a
-    warning for that profile and stays hard for the others.
+    warning for that profile and stays hard for the others. So is whether the
+    level judged was LOD0 or one after it, so a clause that fails only on the
+    cheaper levels of the LOD chain shows on its own row (decision 0011).
     """
     rows = conn.execute(
         text(
             """
-            SELECT clause, severity, max(detail->>'title') AS title,
+            SELECT clause, severity, lod > 0 AS lower_levels, max(detail->>'title') AS title,
                    count(*) AS runs, count(*) FILTER (WHERE passed) AS passed
             FROM validation_results
             WHERE contract_version = :version
-            GROUP BY clause, severity
-            ORDER BY clause, severity
+            GROUP BY clause, severity, lod > 0
+            ORDER BY clause, lod > 0, severity
             """
         ),
         {"version": CONTRACT_VERSION},
     ).mappings().all()
-    return [{**row, "failed": row["runs"] - row["passed"]} for row in rows]
+    return [
+        {**row, "failed": row["runs"] - row["passed"],
+         "label": f"{row['clause']} (LOD1+)" if row["lower_levels"] else row["clause"]}
+        for row in rows
+    ]
 
 
 def _classifier(conn: Connection) -> dict[str, Any]:
@@ -305,7 +315,7 @@ def _chart_data(queue: list[dict[str, Any]], clauses: list[dict[str, Any]]) -> d
         lambda: {"passed": 0, "failed_hard": 0, "failed_warning": 0}
     )
     for row in clauses:
-        counts = per_clause[row["clause"]]
+        counts = per_clause[row["label"]]
         counts["passed"] += row["passed"]
         counts[f"failed_{row['severity']}"] += row["failed"]
     return {

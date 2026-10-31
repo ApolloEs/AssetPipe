@@ -8,6 +8,7 @@ catalog entry, the turntable and how the job finishes, not the earlier stages.
 from __future__ import annotations
 
 import dataclasses
+import json
 import os
 from pathlib import Path
 from uuid import UUID
@@ -127,6 +128,31 @@ def test_a_finished_part_becomes_a_catalog_entry_and_the_job_is_done(
     assert status(engine, "jobs", job_id) == "DONE"
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM tasks WHERE status = 'queued'")).scalar_one() == 0
+    assert asset.lods is None  # no levels on record: a part from before migration 0012
+
+
+def test_every_level_ships_beside_the_asset(
+    engine: Engine, blender_settings: Settings, fake_fixture_provider, part_job_id: UUID, task_id: UUID,
+) -> None:
+    level_glb = "tasks/optimize/1/optimized_lod1.glb"
+    (blender_settings.storage_dir / level_glb).write_bytes(box_glb())
+    normalized = [{"level": 1, "share": 0.5, "target": 12, "triangles": 12, "texture_size": 512,
+                   "glb": "tasks/normalize/1/normalized_lod1.glb"}]
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE part_jobs SET normalized_lods = CAST(:n AS jsonb), "
+                 "optimized_lods = CAST(:o AS jsonb) WHERE id = :id"),
+            {"n": json.dumps(normalized), "o": json.dumps([{"level": 1, "glb": level_glb}]), "id": part_job_id},
+        )
+    run(engine, blender_settings, fake_fixture_provider)
+
+    asset = asset_row(engine, part_job_id)
+    [level] = asset.lods
+    assert level["level"] == 1 and level["texture_size"] == 512 and level["triangles"] == 12
+    shipped = blender_settings.storage_dir / level["glb_path"]
+    assert shipped.name == "asset_lod1.glb"
+    assert shipped.parent == (blender_settings.storage_dir / asset.glb_path).parent
+    assert level["bytes"] == shipped.stat().st_size
 
 
 def test_a_render_failure_fails_the_task_with_blenders_words(

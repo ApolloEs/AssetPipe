@@ -6,6 +6,9 @@
 {% if parts | selectattr('glb_path') | list %}
 <script type="module" src="{{ url_for('static', filename='vendor/model-viewer-4.4.0/model-viewer.min.js') }}"></script>
 {% endif %}
+{% if parts | selectattr('lods') | list %}
+<script src="{{ url_for('static', filename='lods.js') }}" defer></script>
+{% endif %}
 {% endblock %}
 
 {% block content %}
@@ -96,14 +99,30 @@
 
   {% if part.glb_path %}
   <div class="review">
-    <model-viewer src="{{ url_for('files', stored=part.glb_path) }}"
-                  alt="Shipped asset for {{ job.prompt }}"
-                  camera-controls auto-rotate shadow-intensity="1"></model-viewer>
+    <div class="viewer">
+      <model-viewer src="{{ url_for('files', stored=part.glb_path) }}"
+                    alt="Shipped asset for {{ job.prompt }}"
+                    camera-controls auto-rotate shadow-intensity="1"></model-viewer>
+      {% if part.lods %}
+      <p class="lod-switch actions" role="group" aria-label="Level of detail shown">
+        <button type="button" class="small" aria-pressed="true"
+                data-src="{{ url_for('files', stored=part.glb_path) }}">LOD0 · {{ part.tris_after | thousands }} tris</button>
+        {% for level in part.lods %}
+        <button type="button" class="small" aria-pressed="false"
+                data-src="{{ url_for('files', stored=level.glb_path) }}">LOD{{ level.level }} · {{ level.triangles | thousands }} tris · {{ level.texture_size }} px</button>
+        {% endfor %}
+      </p>
+      {% endif %}
+    </div>
     <div class="shipped">
       <div class="turntable" tabindex="0" style="background-image: url('{{ url_for('files', stored=part.thumbnail_path) }}')"
            role="img" aria-label="Turntable render"></div>
       <dl class="before-after">
         <div><dt>Triangles</dt><dd>{{ part.tris_before | thousands }} → <strong>{{ part.tris_after | thousands }}</strong></dd></div>
+        {% if part.lods %}
+        <div><dt>LOD chain</dt><dd>{{ part.lods | length + 1 }} levels:
+          {{ part.tris_after | thousands }}{% for level in part.lods %} · {{ level.triangles | thousands }}{% endfor %} triangles</dd></div>
+        {% endif %}
         <div><dt>Made with</dt><dd>{{ part.mesh_generation | made_with }}</dd></div>
         <div><dt>Size</dt><dd>{{ part.bytes_before | filesize }} → <strong>{{ part.bytes_after | filesize }}</strong></dd></div>
         <div><dt>Licence</dt><dd>{{ part.output_licence }}</dd></div>
@@ -112,10 +131,24 @@
         <div><dt>Cost</dt><dd><strong>{{ pc.total | usd }}</strong>{% if not pc.known %} <span class="muted">or more</span>{% endif %}
           <span class="muted">(its part, and an equal share of the job's concepts and checks)</span></dd></div>{% endif %}
       </dl>
+      {% if part.lods %}
+      <p class="downloads">
+        <span>Download GLB:</span>
+        <a href="{{ url_for('files', stored=part.glb_path) }}" download="{{ job.prompt | slug }}_LOD0.glb">LOD0</a>
+        {% for level in part.lods %}
+        <a href="{{ url_for('files', stored=level.glb_path) }}" download="{{ job.prompt | slug }}_LOD{{ level.level }}.glb">LOD{{ level.level }}</a>
+        {% endfor %}
+      </p>
+      <p class="downloads">
+        {% if part.fbx_path %}<a href="{{ url_for('files', stored=part.fbx_path) }}" download="{{ job.prompt | slug }}.fbx">Download FBX</a>
+        <span class="muted">every level, as an LOD group</span>{% endif %}
+      </p>
+      {% else %}
       <p class="downloads">
         <a href="{{ url_for('files', stored=part.glb_path) }}" download="{{ job.prompt | slug }}.glb">Download GLB</a>
         {% if part.fbx_path %}<a href="{{ url_for('files', stored=part.fbx_path) }}" download="{{ job.prompt | slug }}.fbx">Download FBX</a>{% endif %}
       </p>
+      {% endif %}
     </div>
   </div>
   {% else %}
@@ -132,11 +165,13 @@
     <summary><strong>{{ run.stage }}</strong> · {{ when(run.created_at) }}
       · profile {{ run.profile }} <span class="mono muted">{{ (run.fingerprint or '')[:12] }}</span>
       · contract v{{ run.contract_version }}</summary>
+    {% set levelled = run.results | selectattr('lod') | list %}
     <div class="table-scroll"><table>
-      <thead><tr><th>Clause</th><th>Severity</th><th>Result</th><th>Measured</th></tr></thead>
+      <thead><tr>{% if levelled %}<th>Level</th>{% endif %}<th>Clause</th><th>Severity</th><th>Result</th><th>Measured</th></tr></thead>
       <tbody>
       {% for r in run.results %}
         <tr>
+          {% if levelled %}<td class="mono">LOD{{ r.lod }}</td>{% endif %}
           <td><span class="mono">{{ r.clause }}</span> <span class="muted">{{ r.detail.title }}</span></td>
           <td>{{ r.severity }}</td>
           <td>{% if r.passed %}{{ badge('passed') }}{% else %}{{ badge('failed' if r.severity == 'hard' else 'warning') }}{% endif %}</td>

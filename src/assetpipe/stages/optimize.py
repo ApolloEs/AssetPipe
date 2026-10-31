@@ -27,9 +27,11 @@ Deliberately off in Phase 1:
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 import struct
+from dataclasses import replace
 from pathlib import Path
 
 from sqlalchemy import Connection, text
@@ -40,7 +42,7 @@ from assetpipe.contract.clauses.format import format_clause
 from assetpipe.contract.clauses.optimized import p1_triangles_preserved
 from assetpipe.contract.clauses.texturing import required_maps_clause
 from assetpipe.contract.profile import load_profile
-from assetpipe.contract.report import Verdict
+from assetpipe.contract.report import ClauseResult, Verdict
 from assetpipe.queue.tasks import NewTask, Outcome
 from assetpipe.stages.verdict import quarantine, record_results, run_gltf_validator
 from assetpipe.worker.stage import StageContext, run_subprocess
@@ -77,7 +79,8 @@ def optimize(ctx: StageContext) -> Outcome:
         part = conn.execute(
             text(
                 """
-                SELECT p.status, p.normalized_glb_path, p.normalized_tri_count, j.profile
+                SELECT p.status, p.normalized_glb_path, p.normalized_tri_count,
+                       p.normalized_lods, j.profile
                 FROM part_jobs p JOIN jobs j ON j.id = p.job_id
                 WHERE p.id = :id
                 """
@@ -90,25 +93,13 @@ def optimize(ctx: StageContext) -> Outcome:
 
     profile = load_profile(part.profile, ctx.settings.profiles_dir)
     output = ctx.workdir / "optimized.glb"
-    run_subprocess(
-        gltfpack_command(gltfpack_executable(ctx.settings), ctx.absolute(part.normalized_glb_path), output),
-        ctx,
-        log_name="gltfpack",
-        timeout=GLTFPACK_TIMEOUT_SECONDS,
-    )
-    # Exit code 0 is not proof: check the promised file actually exists.
-    if not output.is_file() or output.stat().st_size == 0:
-        raise OptimizeFailed("gltfpack exited cleanly but wrote no optimized.glb")
-    ctx.check()
-
-    results = [format_clause(run_gltf_validator(ctx, output))]
-    try:
-        gltf = read_gltf_json(output)
-    except (ValueError, KeyError, struct.error) as exc:
-        gltf = {}  # unreadable: the format clause has already said why
-        log.warning("part %s: optimized file unreadable: %s", part_id, exc)
-    results.append(p1_triangles_preserved(gltf, part.normalized_tri_count))
-    results.append(required_maps_clause(gltf))
+    results = _pack(ctx, ctx.absolute(part.normalized_glb_path), output, part.normalized_tri_count, lod=0)
+    # Each level after LOD0 is packed and checked the same way (decision 0011).
+    levels = []
+    for made in part.normalized_lods or []:
+        level_output = ctx.workdir / f"optimized_lod{made['level']}.glb"
+        results += _pack(ctx, ctx.absolute(made["glb"]), level_output, made["triangles"], lod=made["level"])
+        levels.append({"level": made["level"], "glb": ctx.relative(level_output)})
     verdict = Verdict(tuple(results))
     log.info("part %s optimized: %s", part_id, verdict.summary())
     optimized = ctx.relative(output)
@@ -120,11 +111,38 @@ def optimize(ctx: StageContext) -> Outcome:
             return
         conn.execute(
             text(
-                "UPDATE part_jobs SET optimized_glb_path = :path "
+                "UPDATE part_jobs SET optimized_glb_path = :path, "
+                "optimized_lods = CAST(:levels AS jsonb) "
                 "WHERE id = :id AND status = 'PROCESSING'"
             ),
-            {"path": optimized, "id": part_id},
+            # NULL stays NULL: a part normalized before migration 0012 has no levels on record
+            {"path": optimized, "levels": None if part.normalized_lods is None else json.dumps(levels),
+             "id": part_id},
         )
 
     next_tasks = [] if verdict.quarantined else [NewTask("catalog", job_id, part_id)]
     return Outcome(apply=apply, next_tasks=next_tasks)
+
+
+def _pack(ctx: StageContext, source: Path, output: Path, triangles: int, *, lod: int) -> list[ClauseResult]:
+    """gltfpack one file, then judge what came out: format, P1 and E3, for its level."""
+    run_subprocess(
+        gltfpack_command(gltfpack_executable(ctx.settings), source, output),
+        ctx,
+        log_name="gltfpack",
+        timeout=GLTFPACK_TIMEOUT_SECONDS,
+    )
+    # Exit code 0 is not proof: check the promised file actually exists.
+    if not output.is_file() or output.stat().st_size == 0:
+        raise OptimizeFailed(f"gltfpack exited cleanly but wrote no {output.name}")
+    ctx.check()
+
+    results = [format_clause(run_gltf_validator(ctx, output))]
+    try:
+        gltf = read_gltf_json(output)
+    except (ValueError, KeyError, struct.error) as exc:
+        gltf = {}  # unreadable: the format clause has already said why
+        log.warning("part %s: %s unreadable: %s", ctx.lease.part_job_id, output.name, exc)
+    results.append(p1_triangles_preserved(gltf, triangles))
+    results.append(required_maps_clause(gltf))
+    return [replace(r, lod=lod) for r in results]

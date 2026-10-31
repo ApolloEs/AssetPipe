@@ -22,8 +22,10 @@ from pathlib import Path
 from sqlalchemy import Connection, text
 
 from assetpipe.config import PROJECT_ROOT, Settings
+from assetpipe.contract.clauses.lods import MIN_LEVEL_TRIANGLES
 from assetpipe.contract.profile import load_profile
 from assetpipe.queue.tasks import NewTask, Outcome
+from assetpipe.stages.optimize import gltfpack_executable
 from assetpipe.worker.stage import StageContext, run_subprocess
 
 log = logging.getLogger(__name__)
@@ -80,17 +82,25 @@ def normalize(ctx: StageContext) -> Outcome:
         return Outcome(apply=lambda conn: _back_to_review(conn, part_id))
 
     profile = load_profile(part.profile, ctx.settings.profiles_dir)
+    blender = blender_executable(ctx.settings)
     outputs = {
         "output_glb": ctx.workdir / "normalized.glb",
         "output_fbx": ctx.workdir / "normalized.fbx",
         "result": ctx.workdir / "result.json",
     }
+    # One file per level after LOD0 the profile asks for. A mesh too small for
+    # some of them gets fewer; result.json says which were made (decision 0011).
+    level_files = [ctx.workdir / f"normalized_lod{n}.glb" for n in range(1, len(profile.lods))]
     job_file = ctx.workdir / "job.json"
     job_file.write_text(
         json.dumps(
             {
                 "input": str(ctx.absolute(part.raw_mesh_path)),
                 **{key: str(path) for key, path in outputs.items()},
+                "output_lods": [str(path) for path in level_files],
+                "min_level_triangles": MIN_LEVEL_TRIANGLES,
+                # meshoptimizer simplifies the levels, through gltfpack
+                "gltfpack": gltfpack_executable(ctx.settings) if level_files else None,
                 "declared_size_meters": part.declared_size_meters,
                 "up_axis": part.raw_up_axis,
                 "profile": profile.to_json(),
@@ -101,7 +111,7 @@ def normalize(ctx: StageContext) -> Outcome:
     )
 
     run_subprocess(
-        blender_command(blender_executable(ctx.settings), BLENDER_SCRIPT, job_file),
+        blender_command(blender, BLENDER_SCRIPT, job_file),
         ctx,
         log_name="blender",
         timeout=BLENDER_TIMEOUT_SECONDS,
@@ -112,6 +122,7 @@ def normalize(ctx: StageContext) -> Outcome:
         if not path.is_file() or path.stat().st_size == 0:
             raise NormalizeFailed(f"Blender exited cleanly but wrote no {path.name}")
     result = json.loads(outputs["result"].read_text(encoding="utf-8"))
+    levels = [_level(ctx, made, level_files) for made in result.get("lods", [])]
     ctx.check()
 
     glb = ctx.relative(outputs["output_glb"])
@@ -119,9 +130,10 @@ def normalize(ctx: StageContext) -> Outcome:
     triangles = int(result["triangles_after"])
     bake = result.get("bake", {})
     log.info(
-        "part %s normalized: %s -> %s triangles; baked %spx%s in %ss",
+        "part %s normalized: %s -> %s triangles; baked %spx%s in %ss; levels after LOD0: %s",
         part_id, result.get("triangles_before"), triangles, bake.get("size"),
         " with alpha" if bake.get("alpha") else "", round(sum(bake.get("seconds", {}).values()), 1),
+        ", ".join(str(level["triangles"]) for level in levels) or "none",
     )
 
     def apply(conn: Connection) -> None:
@@ -131,15 +143,34 @@ def normalize(ctx: StageContext) -> Outcome:
                 UPDATE part_jobs SET
                     normalized_glb_path = :glb,
                     normalized_fbx_path = :fbx,
-                    normalized_tri_count = :triangles
+                    normalized_tri_count = :triangles,
+                    normalized_lods = CAST(:levels AS jsonb)
                 WHERE id = :id AND status = 'PROCESSING'
                 """
             ),
-            {"glb": glb, "fbx": fbx, "triangles": triangles, "id": part_id},
+            {"glb": glb, "fbx": fbx, "triangles": triangles, "levels": json.dumps(levels), "id": part_id},
         )
 
     # Validate checks the part is still PROCESSING before doing anything.
     return Outcome(apply=apply, next_tasks=[NewTask("validate", job_id, part_id)])
+
+
+def _level(ctx: StageContext, made: dict, level_files: list[Path]) -> dict:
+    """One level from result.json, checked against the file it promises."""
+    level = int(made["level"])
+    if not 1 <= level <= len(level_files):
+        raise NormalizeFailed(f"Blender reported LOD{level}, which the profile does not ask for")
+    path = level_files[level - 1]
+    if not path.is_file() or path.stat().st_size == 0:
+        raise NormalizeFailed(f"Blender reported LOD{level} but wrote no {path.name}")
+    return {
+        "level": level,
+        "share": made["share"],
+        "target": int(made["target"]),
+        "triangles": int(made["triangles"]),
+        "texture_size": int(made["texture_size"]),
+        "glb": ctx.relative(path),
+    }
 
 
 def _back_to_review(conn: Connection, part_id) -> None:

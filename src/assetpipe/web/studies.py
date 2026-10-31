@@ -168,7 +168,11 @@ def _meshes(conn: Connection, part_ids: list[UUID]) -> dict[UUID, dict[str, Any]
 
 
 def _contract(conn: Connection, part_ids: list[UUID]) -> dict[UUID, dict[str, dict[str, Any]]]:
-    """Per part, each clause of its latest validate run: {clause: {passed, severity, detail}}."""
+    """Per part, each clause of its latest validate run: {clause: {passed, severity, detail}}.
+
+    LOD0 only (and the clauses about the whole asset): a study compares what
+    the generator made, and the cheaper levels' rows would overwrite LOD0's.
+    """
     if not part_ids:
         return {}
     rows = conn.execute(
@@ -182,6 +186,7 @@ def _contract(conn: Connection, part_ids: list[UUID]) -> dict[UUID, dict[str, di
             )
             SELECT v.part_job_id, v.clause, v.passed, v.severity, v.detail
             FROM validation_results v JOIN latest l ON l.task_id = v.task_id
+            WHERE v.lod = 0
             """
         ),
         {"ids": part_ids},

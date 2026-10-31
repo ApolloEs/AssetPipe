@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from dataclasses import replace
 
 from sqlalchemy import Connection, text
 
 from assetpipe.contract import Expectation, check_mesh
 from assetpipe.contract.asset import load_asset
 from assetpipe.contract.clauses.format import format_clause
+from assetpipe.contract.clauses.lods import Level, d4_lod_chain
 from assetpipe.contract.clauses.provenance import Provenance, f1_provenance_complete
 from assetpipe.contract.profile import load_profile
 from assetpipe.contract.report import Verdict
@@ -42,7 +44,7 @@ def make_validate_stage(providers: Mapping[str, Provider]) -> Stage:
             row = conn.execute(
                 text(
                     """
-                    SELECT p.status, p.normalized_glb_path, p.raw_up_axis,
+                    SELECT p.status, p.normalized_glb_path, p.normalized_lods, p.raw_up_axis,
                            j.declared_size_meters, j.profile, j.confirmed_mode,
                            j.prompt, j.seed, j.provider, j.provider_model_version,
                            EXISTS (SELECT 1 FROM gate_decisions d
@@ -74,6 +76,19 @@ def make_validate_stage(providers: Mapping[str, Provider]) -> Stage:
         results = check_mesh(asset, profile, expect)
         ctx.check()  # the mesh checks on a large asset take a few seconds
         results.append(format_clause(run_gltf_validator(ctx, glb)))
+
+        # Every level after LOD0 ships too, so each is judged as LOD0 was
+        # (placement aside); then D4 judges them as a chain (decision 0011).
+        # A part from before migration 0012 has no levels on record, which D4 reports.
+        levels = []
+        for made in row.normalized_lods or []:
+            level_glb = ctx.absolute(made["glb"])
+            level = load_asset(level_glb)
+            results.extend(check_mesh(level, profile, expect, lod=made["level"]))
+            ctx.check()
+            results.append(replace(format_clause(run_gltf_validator(ctx, level_glb)), lod=made["level"]))
+            levels.append(Level.measure(made["level"], level))
+        results.append(d4_lod_chain(Level.measure(0, asset), levels, profile))
 
         provider = providers.get(row.provider)
         results.append(

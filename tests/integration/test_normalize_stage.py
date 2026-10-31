@@ -28,6 +28,9 @@ pytestmark = pytest.mark.blender
 BLENDER = os.environ.get("BLENDER_BIN", "")
 if not BLENDER or not Path(BLENDER).is_file():
     pytest.skip("BLENDER_BIN is not set to a Blender executable", allow_module_level=True)
+GLTFPACK = os.environ.get("GLTFPACK_BIN", "")  # the profile's levels are simplified with it
+if not GLTFPACK or not Path(GLTFPACK).is_file():
+    pytest.skip("GLTFPACK_BIN is not set to gltfpack", allow_module_level=True)
 
 ASSET = "cannon-mobile"
 RAW = "tasks/mesh/1/raw.glb"
@@ -54,7 +57,7 @@ def dirty_cannon(tmp_path_factory) -> Path:
 
 @pytest.fixture
 def blender_settings(settings: Settings) -> Settings:
-    return dataclasses.replace(settings, blender_bin=BLENDER)
+    return dataclasses.replace(settings, blender_bin=BLENDER, gltfpack_bin=GLTFPACK)
 
 
 @pytest.fixture(autouse=True)
@@ -94,8 +97,8 @@ def part_row(engine: Engine, part_job_id: UUID):
     with engine.connect() as conn:
         return conn.execute(
             text(
-                "SELECT status, normalized_glb_path, normalized_fbx_path, normalized_tri_count "
-                "FROM part_jobs WHERE id = :id"
+                "SELECT status, normalized_glb_path, normalized_fbx_path, normalized_tri_count, "
+                "normalized_lods FROM part_jobs WHERE id = :id"
             ),
             {"id": part_job_id},
         ).one()
@@ -120,6 +123,13 @@ def test_normalized_result_is_stored_and_validate_is_queued(
     for stored in (part.normalized_glb_path, part.normalized_fbx_path):
         assert not Path(stored).is_absolute()
         assert (blender_settings.storage_dir / stored).stat().st_size > 0
+    # The prop's chain (decision 0011): LOD1 and LOD2, each its own file
+    assert [(m["level"], m["share"], m["texture_size"]) for m in part.normalized_lods] == [
+        (1, 0.5, 512), (2, 0.25, 256),
+    ]
+    for made in part.normalized_lods:
+        assert made["triangles"] < part.normalized_tri_count
+        assert (blender_settings.storage_dir / made["glb"]).stat().st_size > 0
     with engine.connect() as conn:
         queued = conn.execute(
             text("SELECT stage, part_job_id FROM tasks WHERE status = 'queued'")

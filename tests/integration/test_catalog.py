@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from uuid import UUID, uuid4
 
 from sqlalchemy import Engine, text
@@ -154,3 +155,59 @@ def test_a_quarantined_part_shows_its_failed_run_open(
 
 def test_an_unknown_job_is_a_404(client) -> None:
     assert client.get(f"/jobs/{uuid4()}").status_code == 404
+
+
+# --- the LOD chain (decision 0011) ---------------------------------------------------
+
+
+def ship_levels(engine: Engine, part_job_id: UUID) -> str:
+    stored = f"tasks/{part_job_id}/1"
+    levels = [
+        {"level": 1, "glb_path": f"{stored}/asset_lod1.glb", "triangles": 9536, "bytes": 160000, "texture_size": 512},
+        {"level": 2, "glb_path": f"{stored}/asset_lod2.glb", "triangles": 4768, "bytes": 80000, "texture_size": 256},
+    ]
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE assets SET lods = CAST(:lods AS jsonb) WHERE part_job_id = :id"),
+            {"lods": json.dumps(levels), "id": part_job_id},
+        )
+    return f"/files/{stored}"
+
+
+def test_the_job_page_switches_between_levels_and_offers_each(
+    engine: Engine, client, job_id: UUID, part_job_id: UUID, add_results, finish_part
+) -> None:
+    add_results(job_id, part_job_id, [
+        ("C1", "hard", True, {"title": "manifold"}),
+        ("C1", "hard", True, {"title": "manifold"}, 2),
+        ("D4", "hard", True, {"title": "LOD chain complete and decreasing"}),
+    ])
+    finish_part(job_id, part_job_id, "CATALOGED")
+    files = ship_levels(engine, part_job_id)
+
+    html = get(client, f"/jobs/{job_id}")
+    assert "lods.js" in html
+    assert f'data-src="{files}/asset_lod2.glb">LOD2 · 4,768 tris · 256 px</button>' in html
+    assert 'aria-pressed="true"' in html and f'data-src="{files}/asset.glb">LOD0 · 19,399 tris' in html
+    assert "3 levels:" in html and "19,399 · 9,536 · 4,768 triangles" in html
+    assert f'href="{files}/asset_lod1.glb" download="a-wooden-crate_LOD1.glb"' in html
+    assert "every level, as an LOD group" in html
+    assert "<th>Level</th>" in html and '<td class="mono">LOD2</td>' in html  # the contract, per level
+
+
+def test_an_asset_without_levels_keeps_its_single_downloads(
+    client, job_id: UUID, part_job_id: UUID, finish_part
+) -> None:
+    finish_part(job_id, part_job_id, "CATALOGED")
+    html = get(client, f"/jobs/{job_id}")
+    assert "lods.js" not in html and "lod-switch" not in html
+    assert 'download="a-wooden-crate.glb">Download GLB</a>' in html
+    assert "<th>Level</th>" not in html
+
+
+def test_the_catalog_card_counts_the_levels(
+    engine: Engine, client, job_id: UUID, part_job_id: UUID, finish_part
+) -> None:
+    finish_part(job_id, part_job_id, "CATALOGED")
+    ship_levels(engine, part_job_id)
+    assert "· 3 LODs</span>" in get(client, "/catalog")

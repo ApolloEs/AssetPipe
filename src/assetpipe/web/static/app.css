@@ -97,6 +97,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px
 
 .review { display: grid; grid-template-columns: 1fr 180px; gap: 16px; align-items: start; }
 model-viewer { width: 100%; height: 420px; background: var(--bg); border-radius: 6px; }
+.viewer { display: grid; gap: 8px; min-width: 0; }
+.lod-switch { margin: 0; gap: 6px; }
+.lod-switch button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .concept { margin: 0; display: grid; gap: 4px; }
 .concept img { width: 100%; image-rendering: pixelated; border-radius: 6px; background: var(--bg); }
 .concept figcaption { color: var(--muted); font-size: 14px; }

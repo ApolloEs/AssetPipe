@@ -8,17 +8,27 @@ through job.json, written by stages/normalize.py:
 
     {
       "input":  "raw.glb",                 the mesh as the generator returned it
-      "output_glb": "normalized.glb",
-      "output_fbx": "normalized.fbx",
+      "output_glb": "normalized.glb",      LOD0
+      "output_fbx": "normalized.fbx",      every level, as one LOD group
+      "output_lods": ["normalized_lod1.glb", ...],   optional: one per level after LOD0
+      "min_level_triangles": 200,          optional: a level aimed under this is not made
+      "gltfpack": "gltfpack.exe",          needed when there are levels: it simplifies them
       "result": "result.json",             written here on success
       "declared_size_meters": 1.8,         longest bounding-box side, in metres
       "up_axis": "+Z",                     where "up" points in the raw file (glTF axes)
-      "profile": {"up_axis": "+Y", "origin": "base_center", "max_triangles": 20000, ...},
+      "profile": {"up_axis": "+Y", "origin": "base_center", "max_triangles": 20000,
+                  "lods": [1.0, 0.5, 0.25], ...},
       "diagnose": true                     optional: topology after every operation, in result.json
     }
 
 A fixed list of operations, in order. Each fixes one generator defect; none
 makes an aesthetic judgement. The validator checks the result independently.
+
+The LOD chain (decision 0011): each cheaper level is LOD0 simplified further
+by meshoptimizer (gltfpack, named in the job), then unwrapped and baked from
+the full-detail source on its own, at half the texture of the level above.
+Levels are never placed again, so they keep LOD0's origin and scale exactly
+and nothing jumps when an engine switches.
 
 Axes: job files speak glTF (Y up). Blender is Z up, and its glTF importer and
 exporter convert between the two, so axes are mapped once, on the way in.
@@ -28,6 +38,7 @@ from __future__ import annotations
 
 import json
 import math
+import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -55,6 +66,14 @@ DECIMATE_PASSES = 12  # an upper bound; a pass that removes too little ends it
 DECIMATE_MIN_PROGRESS = 0.01  # a pass removing under 1% of the faces counts as stalled
 # Neighbouring faces whose normals point more than about 170 degrees apart: a fold
 FOLD_DOT = -0.985
+# How far meshoptimizer may move a cheaper level's surface, as a share of the
+# mesh's size. Its default of 1% stopped props' LOD2 at up to 1.9x its target;
+# at 5% all 14 real meshes landed within 5% of every target.
+SIMPLIFY_ERROR = 0.05
+# A level that lands further than this from its target is simplified again
+# (make_level says why), at most this many times.
+SIMPLIFY_CLOSE = 0.05
+SIMPLIFY_TRIES = 4
 # Faces more than this far from an island's direction start a new island. At
 # 66 degrees a real generator's crumpled detail (a typewriter's keys) curled
 # back over itself inside one island: 0.25% of the texels overlapped (E2).
@@ -278,15 +297,25 @@ def _split_crowded_edges(bm: bmesh.types.BMesh, nudge: float) -> int:
     """Split every edge shared by three or more faces. Returns how many.
 
     That trades a hard C1 failure for a small open seam, which C5 reports as a
-    warning. A split alone leaves the copies in one place, and anything that
-    welds by position (our final merge, the contract's own C1, C3 and C4)
-    joins them again, so each copy is nudged a hairline into its own faces:
-    copies belong to different faces, so they move apart.
+    warning.
     """
-    crowded = [e for e in bm.edges if len(e.link_faces) > 2]
-    if not crowded:
+    return _split_apart(bm, [e for e in bm.edges if len(e.link_faces) > 2], nudge)
+
+
+def _split_apart(bm: bmesh.types.BMesh, edges: list, nudge: float) -> int:
+    """Split the edges given, and move the copies apart. Returns how many.
+
+    A split alone leaves the copies in one place, and anything that welds by
+    position (our final merge, the contract's own C1, C3 and C4) joins them
+    again, so each copy is nudged into its own faces, each by a different
+    number of hairlines. Equal steps were not enough: where copies' faces lie
+    on the same side, as in a fold, they moved the same way and the
+    contract's weld joined them again (62 pairs in a typewriter's LOD1, 104
+    in another's LOD2).
+    """
+    if not edges:
         return 0
-    bmesh.ops.split_edges(bm, edges=crowded)
+    bmesh.ops.split_edges(bm, edges=edges)
     together: dict[tuple, list] = {}
     for vert in bm.verts:
         key = tuple(round(c / MERGE_DISTANCE) for c in vert.co)
@@ -294,14 +323,24 @@ def _split_crowded_edges(bm: bmesh.types.BMesh, nudge: float) -> int:
     for verts in together.values():
         if len(verts) < 2:
             continue
-        for vert in verts:
-            if not vert.link_faces:
-                continue
-            centre = sum((f.calc_center_median() for f in vert.link_faces), Vector()) / len(vert.link_faces)
-            direction = centre - vert.co
-            if direction.length > 0:
-                vert.co += direction.normalized() * nudge
-    return len(crowded)
+        for hairlines, vert in enumerate(verts, start=1):
+            vert.co += _into_faces(vert) * nudge * hairlines
+    return len(edges)
+
+
+def _into_faces(vert: bmesh.types.BMVert) -> Vector:
+    """The unit direction from a vertex to the middle of its faces; zero without any."""
+    if not vert.link_faces:
+        return Vector()
+    centre = sum((f.calc_center_median() for f in vert.link_faces), Vector()) / len(vert.link_faces)
+    direction = centre - vert.co
+    return direction.normalized() if direction.length > 0 else Vector()
+
+
+def _walked_one_way(edge: bmesh.types.BMEdge) -> bool:
+    """Two faces on an edge, winding along it in the same direction."""
+    loops = edge.link_loops
+    return len(loops) == 2 and loops[0].vert == loops[1].vert
 
 
 def _tag_sheets(bm: bmesh.types.BMesh, tag) -> int:
@@ -350,12 +389,15 @@ def _thicken_sheets(bm: bmesh.types.BMesh, faces: list) -> int:
     return len(sheet)
 
 
-def final_cleanup(obj: bpy.types.Object, size: float) -> int:
+def final_cleanup(obj: bpy.types.Object, size: float, *, keep_facing: bool = False) -> int:
     """Decimation leaves paper-thin slivers; remove them at the final scale.
 
     dissolve_degenerate removes zero-length edges and zero-area faces below
     the distance given, here a micrometre per metre of asset.
     Returns how many faces it removed. Ends with a triangles-only mesh.
+
+    keep_facing, for a level of the chain: every face keeps the way it faces
+    and is never turned to agree with its neighbours (see below).
     """
     bm = bmesh.new()
     bm.from_mesh(obj.data)
@@ -387,7 +429,19 @@ def final_cleanup(obj: bpy.types.Object, size: float) -> int:
     _split_crowded_edges(bm, max(SPLIT_NUDGE_SHARE * size, 10 * CONTRACT_WELD_M))
     # Decimation and fold removal can each leave a face flipped against its
     # neighbours (C4); orientation was last settled before them, in clean.
-    _make_winding_consistent(bm)
+    # Not for a level: meshoptimizer keeps the winding of every LOD0 face it
+    # keeps, so each face already faces the way LOD0 does there, and turning
+    # pieces to agree turned half of a typewriter's LOD1 inside out.
+    if not keep_facing:
+        _make_winding_consistent(bm)
+    # Faces that disagree all the same: a piece joined to itself the wrong
+    # way round, like a twisted strip, or a level's faces where they meet
+    # unlike LOD0's. Some edge is walked the same way by both its faces (C4,
+    # hard for a prop): simplifying made one in a siege engine's LOD2, and
+    # decimation one in a lantern (decision 0010). Split it apart as a
+    # crowded edge is: a hairline seam, which C5 only warns about.
+    nudge = max(SPLIT_NUDGE_SHARE * size, 10 * CONTRACT_WELD_M)
+    _split_apart(bm, [e for e in bm.edges if _walked_one_way(e)], nudge)
     bm.to_mesh(obj.data)
     bm.free()
     obj.data.update()
@@ -587,18 +641,42 @@ def unwrap(obj: bpy.types.Object, texture_size: int) -> None:
     mesh.uv_layers[texture].active_render = True
 
 
-def export(glb: str, fbx: str) -> None:
+def export_glb(obj: bpy.types.Object, glb: str) -> None:
+    """One level, alone in its file, with only its own material and images."""
+    for other in bpy.context.scene.objects:
+        other.select_set(other is obj)
     # Tangents travel with the file, so a viewer decodes the normal map in
     # the same MikkTSpace basis the bake wrote it in.
     bpy.ops.export_scene.gltf(
         filepath=glb, export_format="GLB", export_yup=True, export_tangents=True,
+        use_selection=True,
     )
+
+
+def export_fbx(fbx: str, levels: list[bpy.types.Object]) -> None:
+    """Every level in one file. With a chain, the levels become an LOD group.
+
+    Unity makes an LOD Group from children named <name>_LOD0, _LOD1...; Unreal
+    reads the FBX LodGroup node, which Blender's exporter writes for an empty
+    whose fbx_type property says so. With one level the file is as before:
+    one mesh named "asset".
+    """
+    types = {"MESH"}
+    if len(levels) > 1:
+        for level, obj in enumerate(levels):
+            obj.name = f"asset_LOD{level}"
+        group = bpy.data.objects.new("asset", None)  # an empty, at the origin
+        group["fbx_type"] = "LodGroup"
+        bpy.context.scene.collection.objects.link(group)
+        for obj in levels:
+            obj.parent = group  # both at identity: nothing moves
+        types.add("EMPTY")
     # FBX conventions still need verifying against consuming engines (spec Q8);
     # these are Blender's documented defaults plus scale applied to the data.
     # The baked images are embedded, so the FBX is one self-contained file.
     bpy.ops.export_scene.fbx(
         filepath=fbx,
-        object_types={"MESH"},
+        object_types=types,
         axis_forward="-Z",
         axis_up="Y",
         apply_scale_options="FBX_SCALE_ALL",
@@ -656,8 +734,13 @@ def fix_zero_tangents(glb: Path) -> int:
 # --- the bake (F4, F5) -------------------------------------------------------------
 
 
-def bake(source: bpy.types.Object, obj: bpy.types.Object, size: int, extent: float) -> dict:
+def bake(
+    source: bpy.types.Object, obj: bpy.types.Object, size: int, extent: float, suffix: str = ""
+) -> dict:
     """Carry the source's surface onto the asset's new UVs, as one material.
+
+    `suffix` keeps each level's material and images apart ("_LOD1"); LOD0's
+    keep their plain names ("asset", "base_color").
 
     Selected-to-active: rays leave the asset's surface (pushed out a little
     along its normals) and read whatever the source shows where they land.
@@ -679,20 +762,20 @@ def bake(source: bpy.types.Object, obj: bpy.types.Object, size: int, extent: flo
     double_sided = any(not material.use_backface_culling for material in sources) or not sources
 
     images = {
-        "base_color": _new_image("base_color", size, colour=True),
-        "metallic_roughness": _new_image("metallic_roughness", size, colour=False),
-        "normal": _new_image("normal", size, colour=False),
+        "base_color": _new_image("base_color" + suffix, size, colour=True),
+        "metallic_roughness": _new_image("metallic_roughness" + suffix, size, colour=False),
+        "normal": _new_image("normal" + suffix, size, colour=False),
     }
-    scratch = _new_image("scratch", size, colour=False)
-    material, nodes = _target_material(obj, [*images.values(), scratch])
+    scratch = _new_image("scratch" + suffix, size, colour=False)
+    material, nodes = _target_material(obj, "asset" + suffix, {**images, "scratch": scratch})
 
     for other in bpy.context.scene.objects:
         other.select_set(other in (source, obj))
     bpy.context.view_layer.objects.active = obj
 
-    def run(image, kind: str, **settings) -> float:
+    def run(role: str, kind: str, **settings) -> float:
         started = time.monotonic()
-        material.node_tree.nodes.active = nodes[image.name]
+        material.node_tree.nodes.active = nodes[role]
         bpy.ops.object.bake(
             type=kind,
             use_selected_to_active=True,
@@ -711,27 +794,27 @@ def bake(source: bpy.types.Object, obj: bpy.types.Object, size: int, extent: flo
     # Cycles' diffuse-colour pass: that pass is black wherever a material is
     # metallic, while glTF keeps a metal's colour in the same base colour.
     with _emitting(sources, "Base Color", default=1.0):
-        seconds["base_color"] = run(images["base_color"], "EMIT")
+        seconds["base_color"] = run("base_color", "EMIT")
     colour = _pixels(images["base_color"])
     if has_alpha:
         with _emitting(sources, "Alpha", default=1.0):
-            seconds["alpha"] = run(scratch, "EMIT")
+            seconds["alpha"] = run("scratch", "EMIT")
         colour[:, 3] = _pixels(scratch)[:, 0]
     else:
         colour[:, 3] = 1.0
     _set_pixels(images["base_color"], colour)
 
-    seconds["roughness"] = run(scratch, "ROUGHNESS")
+    seconds["roughness"] = run("scratch", "ROUGHNESS")
     packed = np.ones((size * size, 4), dtype=np.float32)
     packed[:, 1] = _pixels(scratch)[:, 0]  # glTF: roughness in G
     with _emitting(sources, "Metallic", default=0.0):
-        seconds["metallic"] = run(scratch, "EMIT")
+        seconds["metallic"] = run("scratch", "EMIT")
     packed[:, 2] = _pixels(scratch)[:, 0]  # metallic in B
     _set_pixels(images["metallic_roughness"], packed)
 
-    seconds["normal"] = run(images["normal"], "NORMAL", normal_space="TANGENT")
+    seconds["normal"] = run("normal", "NORMAL", normal_space="TANGENT")
 
-    material.node_tree.nodes.remove(nodes.pop(scratch.name))
+    material.node_tree.nodes.remove(nodes.pop("scratch"))
     bpy.data.images.remove(scratch)
     _wire_for_export(material, nodes, images, has_alpha, double_sided, obj.data.uv_layers[0].name)
     for image in images.values():
@@ -746,18 +829,19 @@ def _new_image(name: str, size: int, *, colour: bool) -> bpy.types.Image:
     return image
 
 
-def _target_material(obj, images) -> tuple[bpy.types.Material, dict[str, bpy.types.Node]]:
-    """The asset's one material: an image node per bake target, not yet wired.
+def _target_material(obj, name: str, images: dict) -> tuple[bpy.types.Material, dict[str, bpy.types.Node]]:
+    """The asset's one material: an image node per bake target, not yet wired,
+    keyed by its role ("base_color", "scratch").
 
     Unwired while baking, so no pass can read the image it is writing.
     """
-    material = bpy.data.materials.new("asset")  # Blender 5: always a node tree
+    material = bpy.data.materials.new(name)  # Blender 5: always a node tree
     nodes = {}
-    for i, image in enumerate(images):
+    for i, (role, image) in enumerate(images.items()):
         node = material.node_tree.nodes.new("ShaderNodeTexImage")
         node.image = image
         node.location = (-700, 300 - 300 * i)
-        nodes[image.name] = node
+        nodes[role] = node
     obj.data.materials.clear()
     obj.data.materials.append(material)
     return material, nodes
@@ -860,6 +944,107 @@ def _wire_for_export(material, nodes, images, has_alpha: bool, double_sided: boo
     material.use_backface_culling = not double_sided
 
 
+# --- the LOD chain (decision 0011) ----------------------------------------------------
+
+
+def level_targets(lod0_triangles: int, lods: list, texture_size: int, floor: int) -> list[dict]:
+    """The levels after LOD0 to make, given what LOD0 became.
+
+    The contract's own rule (lod_targets in src/assetpipe/contract/clauses/lods.py),
+    which D4 judges against; it cannot be imported here, so a test runs both.
+    Plain Python on purpose: no bpy, so that test can run it outside Blender.
+    """
+    targets = []
+    for level, share in enumerate(lods[1:], start=1):
+        triangles = round(share * lod0_triangles)
+        if triangles < floor:
+            break  # too small to be worth a level: the chain ends here
+        targets.append(
+            {"level": level, "share": share, "target": triangles, "texture_size": texture_size >> level}
+        )
+    return targets
+
+
+def export_shape(obj: bpy.types.Object, glb: Path) -> None:
+    """The triangles alone, for gltfpack: no normals, UVs or materials it would keep apart."""
+    for other in bpy.context.scene.objects:
+        other.select_set(other == obj)
+    bpy.ops.export_scene.gltf(
+        filepath=str(glb), export_format="GLB", use_selection=True,
+        export_normals=False, export_texcoords=False, export_materials="NONE",
+    )
+
+
+def make_level(
+    shape: Path, level: int, share: float, target: int, size: float, gltfpack: str
+) -> tuple[bpy.types.Object, dict]:
+    """LOD0 simplified to its target by meshoptimizer and cleaned like LOD0, not yet unwrapped.
+
+    meshoptimizer (through gltfpack), not Blender's collapse: on real
+    generator meshes collapse stalled at 55-90% of LOD0 on 11 of 14, refusing
+    the edges along the slits _split_crowded_edges cuts for C1. It only ever
+    moves a vertex onto another, so a level keeps LOD0's coordinates (and so
+    its origin and scale) and never reaches outside it. Simplified from LOD0
+    rather than from the level above, so errors never pile up.
+
+    It folds both sides of a thin sheet onto the same points, and Blender
+    drops such duplicate faces on import: up to 17% of a level on real
+    foliage. So a level that lands short is asked for again, its share scaled
+    by how short it fell. Like collapse, it leaves folds, which overlap UVs
+    (E2) and are removed the same way; and it may put three faces on one
+    edge or flip a face against its neighbours, which final_cleanup splits
+    and turns back, as it does for LOD0.
+    """
+    asked = share
+    for tries in range(1, SIMPLIFY_TRIES + 1):
+        obj = _simplified(shape, level, asked, gltfpack)
+        folds = _remove_folds(obj)  # as after every pass of LOD0's decimation
+        landed = triangle_count(obj.data)
+        if abs(landed - target) <= SIMPLIFY_CLOSE * target or tries == SIMPLIFY_TRIES:
+            break
+        mesh = obj.data
+        bpy.data.objects.remove(obj, do_unlink=True)
+        bpy.data.meshes.remove(mesh)
+        asked = min(1.0, asked * target / max(landed, 1))
+    obj.name = f"asset_LOD{level}"
+    return obj, {
+        "share_asked": round(asked, 4),
+        "simplify_tries": tries,
+        "folds_removed": folds,
+        "slivers_removed": final_cleanup(obj, size, keep_facing=True),
+    }
+
+
+def _simplified(shape: Path, level: int, share: float, gltfpack: str) -> bpy.types.Object:
+    """gltfpack's simplification of the shape at a share, imported as one object in place."""
+    simplified = shape.with_name(f"shape_lod{level}.glb")
+    run = subprocess.run(
+        [gltfpack, "-i", str(shape), "-o", str(simplified),
+         "-si", str(share), "-sp", "-se", str(SIMPLIFY_ERROR), "-noq"],
+        capture_output=True, text=True, check=False,
+    )
+    if run.returncode != 0 or not simplified.is_file():
+        raise RuntimeError(f"gltfpack could not simplify LOD{level}: {(run.stderr or run.stdout)[-500:]}")
+    before = set(bpy.data.objects)
+    bpy.ops.import_scene.gltf(filepath=str(simplified))
+    simplified.unlink()
+    imported = [o for o in bpy.data.objects if o not in before]
+    meshes = [o for o in imported if o.type == "MESH"]
+    if len(meshes) != 1:
+        raise RuntimeError(f"gltfpack's LOD{level} holds {len(meshes)} meshes, not 1")
+    obj = meshes[0]
+    obj.data.transform(obj.matrix_world)  # gltfpack may move a transform onto the node
+    obj.parent = None
+    obj.matrix_world = Matrix.Identity(4)
+    # The file has no normals, so Blender imported it flat-shaded, and every
+    # face would export with vertices of its own: faceted, and 3 vertices a triangle.
+    obj.data.shade_smooth()
+    for other in imported:
+        if other is not obj:
+            bpy.data.objects.remove(other, do_unlink=True)
+    return obj
+
+
 # --- main ------------------------------------------------------------------------
 
 
@@ -897,11 +1082,41 @@ def run(job: dict) -> dict:
         source.data.transform(step())
     slivers_removed = final_cleanup(obj, size)
     record("final cleanup")
+
+    # The cheaper levels start from LOD0 as it now stands: decimated, placed
+    # and clean, before any UVs. Each gets its own unwrap and bake below.
+    lods, outputs = profile.get("lods", [1.0]), job.get("output_lods", [])
+    if len(outputs) != len(lods) - 1:
+        raise RuntimeError(f"the profile has {len(lods)} LOD levels but output_lods names {len(outputs)} files")
+    levels = []
+    targets = level_targets(triangle_count(obj.data), lods, profile["texture_size"], job.get("min_level_triangles", 0))
+    if targets:
+        if not job.get("gltfpack"):
+            raise RuntimeError("the profile asks for LOD levels but the job names no gltfpack")
+        shape = Path(job["output_glb"]).with_name("shape_lod0.glb")
+        export_shape(obj, shape)
+        for target in targets:
+            level, made = make_level(
+                shape, target["level"], target["share"], target["target"], size, job["gltfpack"]
+            )
+            levels.append((level, {**target, **made}))
+        shape.unlink()
+
     unwrap(obj, profile["texture_size"])
     baked = bake(source, obj, profile["texture_size"], size)
+    for level, made in levels:
+        unwrap(level, made["texture_size"])
+        made["bake"] = bake(source, level, made["texture_size"], size, suffix=f"_LOD{made['level']}")
     bpy.data.objects.remove(source, do_unlink=True)
-    export(job["output_glb"], job["output_fbx"])
+
+    export_glb(obj, job["output_glb"])
     tangents_fixed = fix_zero_tangents(Path(job["output_glb"]))
+    for level, made in levels:
+        made["glb"] = outputs[made["level"] - 1]
+        export_glb(level, made["glb"])
+        made["zero_tangents_fixed"] = fix_zero_tangents(Path(made["glb"]))
+        made["triangles"] = triangle_count(level.data)
+    export_fbx(job["output_fbx"], [obj, *(level for level, _ in levels)])
 
     low, high = bounds(obj)
     return {
@@ -913,6 +1128,9 @@ def run(job: dict) -> dict:
         "extent_meters": [round(v, 6) for v in (high - low)],  # Blender axes (Z up)
         "bake": baked,
         "zero_tangents_fixed": tangents_fixed,
+        # The levels made after LOD0, in order; fewer than asked for when the
+        # floor ended the chain early.
+        "lods": [made for _, made in levels],
         **cleaned,
         **({"diagnosis": diagnosis} if job.get("diagnose") else {}),
     }

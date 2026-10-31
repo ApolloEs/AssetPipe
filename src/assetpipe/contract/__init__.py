@@ -21,7 +21,12 @@ from assetpipe.contract.report import HARD, WARNING, ClauseResult
 # to a rule change. Bump it whenever any clause's meaning or threshold moves.
 # 2: E3 (required PBR maps) and E4 (lightmap UVs) added.
 # 3: E5 (texture space used, a warning) added.
-CONTRACT_VERSION = "3"
+# 4: D4 (LOD chain) added; every level of the chain judged by the mesh clauses.
+CONTRACT_VERSION = "4"
+
+# A level of the chain is not placed: it keeps LOD0's origin and scale, which
+# these judge on LOD0. D4 checks instead that each level stays where LOD0 is.
+LOD0_ONLY = frozenset({"a1_origin", "b1_declared_size"})
 
 
 @dataclass(frozen=True)
@@ -33,12 +38,22 @@ class Expectation:
     mode: str = "single"
 
 
-def check_mesh(asset: LoadedAsset, profile: Profile, expect: Expectation) -> list[ClauseResult]:
+def check_mesh(
+    asset: LoadedAsset, profile: Profile, expect: Expectation, *, lod: int = 0
+) -> list[ClauseResult]:
+    """Every mesh clause on one file: LOD0, or the level of the chain given.
+
+    A level is judged as LOD0 is, with the same severities and the profile's
+    relaxations: it ships too (decision 0011). Only the placement of the
+    whole asset (LOD0_ONLY) is left to LOD0.
+    """
     results = []
     for clause in MESH_CLAUSES:
+        if lod and clause.__name__ in LOD0_ONLY:
+            continue
         if clause.__name__ == "c6_single_component" and expect.mode != "single":
             continue  # kit parts are allowed to be several pieces
-        results.append(_relaxed(clause(asset, profile, expect), profile))
+        results.append(replace(_relaxed(clause(asset, profile, expect), profile), lod=lod))
     return results
 
 

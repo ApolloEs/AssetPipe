@@ -229,13 +229,14 @@ def part_job_id(engine: Engine, job_id: UUID) -> UUID:
 def add_results(engine: Engine):
     """Record one judging run (a succeeded task) with the given clause results.
 
-    results: (clause, severity, passed, detail) tuples. Returns the task id.
+    results: (clause, severity, passed, detail) tuples, or with a fifth item,
+    the LOD level judged (0 when left out). Returns the task id.
     """
 
     def add(
         job_id: UUID,
         part_job_id: UUID,
-        results: list[tuple[str, str, bool, dict]],
+        results: list[tuple],
         *,
         stage: str = "validate",
         profile: str = "prop",
@@ -258,9 +259,9 @@ def add_results(engine: Engine):
                 text(
                     """
                     INSERT INTO validation_results
-                        (part_job_id, task_id, clause, severity, passed, detail, profile,
+                        (part_job_id, task_id, clause, lod, severity, passed, detail, profile,
                          contract_version)
-                    VALUES (:part_job_id, :task_id, :clause, :severity, :passed,
+                    VALUES (:part_job_id, :task_id, :clause, :lod, :severity, :passed,
                             CAST(:detail AS jsonb), :profile, :version)
                     """
                 ),
@@ -269,13 +270,14 @@ def add_results(engine: Engine):
                         "part_job_id": part_job_id,
                         "task_id": task_id,
                         "clause": clause,
+                        "lod": level[0] if level else 0,
                         "severity": severity,
                         "passed": passed,
                         "detail": json.dumps({"profile_fingerprint": "f" * 64, **detail}),
                         "profile": profile,
                         "version": contract_version or CONTRACT_VERSION,
                     }
-                    for clause, severity, passed, detail in results
+                    for clause, severity, passed, detail, *level in results
                 ],
             )
         return task_id

@@ -65,13 +65,14 @@ def run_gltf_validator(ctx: StageContext, glb: Path) -> dict[str, Any]:
 def record_results(
     conn: Connection, ctx: StageContext, profile: Profile, results: tuple[ClauseResult, ...]
 ) -> None:
-    """One validation_results row per clause, keyed by this task's id."""
+    """One validation_results row per clause and level, keyed by this task's id."""
     conn.execute(
         text(
             """
             INSERT INTO validation_results
-                (part_job_id, task_id, clause, severity, passed, detail, profile, contract_version)
-            VALUES (:part_job_id, :task_id, :clause, :severity, :passed,
+                (part_job_id, task_id, clause, lod, severity, passed, detail, profile,
+                 contract_version)
+            VALUES (:part_job_id, :task_id, :clause, :lod, :severity, :passed,
                     CAST(:detail AS jsonb), :profile, :contract_version)
             """
         ),
@@ -80,6 +81,7 @@ def record_results(
                 "part_job_id": ctx.lease.part_job_id,
                 "task_id": ctx.lease.task_id,
                 "clause": r.clause,
+                "lod": r.lod,
                 "severity": r.severity,
                 "passed": r.passed,
                 # The fingerprint pins which version of the profile's rules

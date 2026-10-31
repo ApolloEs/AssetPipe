@@ -122,7 +122,7 @@
     <p class="meta"><span>{{ part.profile }}</span><span>{{ when(part.updated_at) }}</span></p>
     {% for f in part.failed %}
       <div class="failed-clause">
-        <p><strong class="mono">{{ f.clause }}</strong> {{ f.detail.title }}</p>
+        <p><strong class="mono">{{ f.label }}</strong> {{ f.detail.title }}</p>
         {{ detail_list(f.detail) }}
       </div>
     {% else %}
@@ -159,7 +159,7 @@
 
 <section class="card" aria-labelledby="clauses-h">
   <h2 id="clauses-h">Contract results by clause</h2>
-  <p class="lead">Every validate and optimize run under contract version {{ contract_version }}. A clause a profile relaxes counts as a warning there.</p>
+  <p class="lead">Every validate and optimize run under contract version {{ contract_version }}. A clause a profile relaxes counts as a warning there. Rows marked LOD1+ count the cheaper levels of the LOD chain.</p>
   {% if clauses %}
   <div class="chart chart-tall"><canvas id="clause-chart" role="img" aria-label="Passed and failed runs per clause"></canvas></div>
   <div class="table-scroll"><table class="numbers">
@@ -167,7 +167,7 @@
     <tbody>
     {% for c in clauses %}
       <tr>
-        <td><span class="mono">{{ c.clause }}</span> <span class="muted">{{ c.title }}</span></td>
+        <td><span class="mono">{{ c.label }}</span> <span class="muted">{{ c.title }}</span></td>
         <td>{{ c.severity }}</td><td>{{ c.runs }}</td><td>{{ c.passed }}</td>
         <td>{% if c.failed %}<strong class="{{ 'error-text' if c.severity == 'hard' else 'warn-text' }}">{{ c.failed }}</strong>{% else %}0{% endif %}</td>
       </tr>

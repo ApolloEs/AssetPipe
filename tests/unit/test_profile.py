@@ -37,12 +37,13 @@ def test_the_committed_prop_profile_loads() -> None:
     profile = load_profile("prop", PROJECT_ROOT / "profiles")
     assert "crate" in profile.keywords
     # the fingerprint is not part of equality
-    assert replace(profile, keywords=(), generation={}) == Profile(**VALID)
+    assert replace(profile, keywords=(), generation={}, lods=(1.0,)) == Profile(**VALID)
     assert profile.relaxed == ()  # a solid prop relaxes nothing
+    assert profile.lods == (1.0, 0.5, 0.25)
     assert profile.generation["trellis2"]["pipeline_type"] in TRELLIS_PIPELINE_TYPES
-    # What the Blender job file receives: every contract setting, but no
-    # fingerprint, no classifier keywords and no generation settings.
-    assert profile.to_json() == {**VALID, "relaxed": []}
+    # What the Blender job file receives: every contract setting and the LOD
+    # chain, but no fingerprint, no classifier keywords and no generation settings.
+    assert profile.to_json() == {**VALID, "relaxed": [], "lods": [1.0, 0.5, 0.25]}
 
 
 @pytest.mark.parametrize(
@@ -78,6 +79,17 @@ def test_the_committed_prop_profile_loads() -> None:
         # unquoted in YAML, 512 is a number: the message shows the quotes
         ({"generation": {"trellis2": {"pipeline_type": 512}}}, "pipeline_type must be one of '512'"),
         ({"generation": {"trellis2": {"pipeline_type": "1536_cascade"}}}, "pipeline_type must be one of"),
+        ({"lods": 0.5}, "lods must be a list of numbers"),
+        ({"lods": []}, "lods must be a list of numbers"),
+        ({"lods": [1.0, "half"]}, "lods must be a list of numbers"),
+        ({"lods": [True, 0.5]}, "lods must be a list of numbers"),
+        ({"lods": [0.5, 0.25]}, "lods must start with 1.0"),
+        ({"lods": [1.0, 0.5, 0.5]}, "lods must decrease"),
+        ({"lods": [1.0, 0.6, 0.8]}, "lods must decrease"),
+        ({"lods": [1.0, 0.5, 0.0]}, "stay above 0"),
+        ({"lods": [1.0, 0.5, 0.25, 0.125, 0.0625]}, "at most 4 levels"),
+        # 128 px halved three times is 16 px
+        ({"texture_size": 128, "lods": [1.0, 0.5, 0.25, 0.125]}, "at least 64 px"),
     ],
 )
 def test_invalid_profiles_are_refused(change: dict, message: str) -> None:
@@ -92,6 +104,13 @@ def test_texture_size_defaults_when_left_out() -> None:
     assert parse_profile(data, expected_name="prop").texture_size == 1024
 
 
+def test_lods_default_to_one_level_and_are_kept_as_floats() -> None:
+    assert parse_profile(VALID, expected_name="prop").lods == (1.0,)
+    profile = parse_profile({**VALID, "lods": [1, 0.5, 0.25, 0.125]}, expected_name="prop")
+    assert profile.lods == (1.0, 0.5, 0.25, 0.125)
+    assert all(isinstance(share, float) for share in profile.lods)
+
+
 def test_generation_settings_are_optional_and_kept_per_provider() -> None:
     assert parse_profile(VALID, expected_name="prop").generation == {}
     data = {**VALID, "generation": {"trellis2": {"pipeline_type": "1024_cascade"}}}
@@ -102,6 +121,7 @@ def test_the_committed_foliage_profile_relaxes_only_solid_clauses() -> None:
     foliage = load_profile("foliage", PROJECT_ROOT / "profiles")
     assert foliage.relaxed == ("C1", "C4")
     assert set(foliage.relaxed) <= set(RELAXABLE)
+    assert foliage.lods[0] == 1.0 and len(foliage.lods) >= 2
 
 
 def test_every_committed_profile_is_listed_and_valid() -> None:

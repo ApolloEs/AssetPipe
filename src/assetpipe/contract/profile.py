@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import asdict, dataclass, field, fields
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -31,8 +32,13 @@ ORIGINS = ("base_center", "bounds_center")
 # never be relaxed by any profile.
 RELAXABLE = ("C1", "C4", "C5", "C6")
 
-# Settings a profile file may leave out, and their defaults.
-OPTIONAL = {"relaxed": (), "texture_size": 1024, "keywords": (), "generation": {}}
+# Settings a profile file may leave out, and their defaults. One level: no LOD chain.
+OPTIONAL = {"relaxed": (), "texture_size": 1024, "keywords": (), "generation": {}, "lods": (1.0,)}
+
+# A LOD chain: LOD0 and at most three cheaper levels. Each level's texture is
+# half the one above, and the last must still be at least this many pixels.
+MAX_LOD_LEVELS = 4
+MIN_LOD_TEXTURE_SIZE = 64
 
 class ProfileError(ValueError):
     """A profile file is missing, malformed or describes an impossible rule"""
@@ -51,6 +57,10 @@ class Profile:
     # The side of the square textures normalize bakes. Within max_texture_size,
     # which is the contract's limit (D2); this is what normalize aims for.
     texture_size: int = 1024
+    # The LOD chain, as shares of LOD0's triangles: (1.0, 0.5, 0.25) makes LOD1
+    # half of LOD0 and LOD2 a quarter, each baked at half the texture above
+    # (decision 0011). Always starts at 1.0; (1.0,) means no chain.
+    lods: tuple[float, ...] = (1.0,)
     # Words in a prompt that point to this profile, for the offline keyword
     # classifier. Not a contract rule: normalize and validate never read it.
     keywords: tuple[str, ...] = ()
@@ -68,6 +78,7 @@ class Profile:
         """Plain values for the blender job file"""
         values = asdict(self)
         values["relaxed"] = list(self.relaxed)
+        values["lods"] = list(self.lods)
         del values["fingerprint"], values["keywords"], values["generation"]
         return values
 
@@ -89,6 +100,7 @@ def load_profile(name: str, profiles_dir: Path) -> Profile:
         **asdict(profile),
         "relaxed": profile.relaxed,
         "keywords": profile.keywords,
+        "lods": profile.lods,
         "fingerprint": fingerprint,
     })
 
@@ -144,6 +156,9 @@ def parse_profile(data: Any, *, expected_name: str) -> Profile:
         if isinstance(limit, int) and not isinstance(limit, bool) and size > limit:
             errors.append("texture_size must not exceed max_texture_size")
 
+    lods = data.get("lods", list(OPTIONAL["lods"]))
+    errors.extend(_lod_errors(lods, size))
+
     relaxed = data.get("relaxed", [])
     if not isinstance(relaxed, list) or not all(isinstance(c, str) for c in relaxed):
         errors.append("relaxed must be a list of clause names")
@@ -176,5 +191,28 @@ def parse_profile(data: Any, *, expected_name: str) -> Profile:
     values["relaxed"] = tuple(relaxed)
     values["keywords"] = tuple(keywords)
     values.setdefault("texture_size", OPTIONAL["texture_size"])
+    values["lods"] = tuple(float(share) for share in lods)
     values["generation"] = {provider: dict(block) for provider, block in blocks.items()}
     return Profile(**values)
+
+def _lod_errors(lods: Any, texture_size: Any) -> list[str]:
+    """What is wrong with a profile's LOD chain, if anything"""
+    # bool is an int in Python: `lods: [yes]` must not mean 1.0
+    if not isinstance(lods, list) or not lods or not all(
+        isinstance(s, (int, float)) and not isinstance(s, bool) for s in lods
+    ):
+        return ["lods must be a list of numbers, starting with 1.0"]
+    errors = []
+    if lods[0] != 1.0:
+        errors.append("lods must start with 1.0: LOD0 is the asset itself")
+    if any(later >= earlier for earlier, later in pairwise(lods)) or lods[-1] <= 0:
+        errors.append("lods must decrease from one level to the next and stay above 0")
+    whole = isinstance(texture_size, int) and not isinstance(texture_size, bool) and texture_size > 0
+    if len(lods) > MAX_LOD_LEVELS:
+        errors.append(f"lods allows at most {MAX_LOD_LEVELS} levels")
+    elif whole and texture_size >> (len(lods) - 1) < MIN_LOD_TEXTURE_SIZE:
+        errors.append(
+            f"lods halves texture_size at each level: the last must still be "
+            f"at least {MIN_LOD_TEXTURE_SIZE} px"
+        )
+    return errors

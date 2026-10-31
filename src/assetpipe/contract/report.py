@@ -23,6 +23,14 @@ class ClauseResult:
     # What was measured and what was expected, so a failure explains itself
     # without anyone rerunning the check. Stored in validation_results.detail.
     detail: dict[str, Any] = field(default_factory=dict)
+    # Which level of the LOD chain was judged: 0 is the asset itself, and the
+    # clauses about the whole asset (D4, F1). Stored in validation_results.lod.
+    lod: int = 0
+
+    @property
+    def label(self) -> str:
+        """The clause, and its level when it is not LOD0: "C1 (LOD2)"."""
+        return self.clause if self.lod == 0 else f"{self.clause} (LOD{self.lod})"
 
 
 @dataclass(frozen=True)
@@ -43,9 +51,11 @@ class Verdict:
 
     def summary(self) -> str:
         if self.quarantined:
-            failed = ", ".join(f"{r.clause} {r.title}" for r in self.failed_hard)
+            failed = ", ".join(
+                f"{r.clause} {r.title}" + (f" (LOD{r.lod})" if r.lod else "") for r in self.failed_hard
+            )
             return f"quarantined: {failed}"
         if self.failed_warnings:
-            flagged = ", ".join(r.clause for r in self.failed_warnings)
+            flagged = ", ".join(r.label for r in self.failed_warnings)
             return f"passed with warnings: {flagged}"
         return "passed"

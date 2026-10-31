@@ -103,6 +103,8 @@ def meshed(engine: Engine, settings: Settings, jobs, finish_part, add_results):
     add_results(jobs[(1, "512")], chair_512, [
         ("C5", "warning", False, {"open_edges": 190}), ("C6", "warning", False, {"components": 8}),
         ("E5", "warning", True, {"used_share": 0.30}),
+        # A cheaper level's rows: a study compares LOD0, so these must never show
+        ("C5", "warning", True, {"open_edges": 3}, 1), ("E5", "warning", True, {"used_share": 0.11}, 1),
     ])
     add_results(jobs[(1, "1024_cascade")], chair_1024, [
         ("C5", "warning", True, {"open_edges": 12}), ("C6", "warning", False, {"components": 10}),

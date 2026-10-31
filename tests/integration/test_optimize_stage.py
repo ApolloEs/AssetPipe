@@ -202,6 +202,50 @@ def test_quantization_puts_a_transform_on_the_node(
     assert {"translation", "scale", "matrix"} & set(node)
 
 
+@needs_gltfpack
+def test_every_level_is_packed_and_checked(
+    engine: Engine, tool_settings: Settings, part_job_id: UUID, task_id: UUID
+) -> None:
+    """Each level after LOD0 gets its own gltfpack run and its own format, P1 and E3 (decision 0011)."""
+    level_glb = "tasks/normalize/1/normalized_lod1.glb"
+    (tool_settings.storage_dir / level_glb).write_bytes((tool_settings.storage_dir / NORMALIZED).read_bytes())
+    level = {"level": 1, "share": 0.5, "target": 12, "triangles": 12, "texture_size": 64, "glb": level_glb}
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE part_jobs SET normalized_lods = CAST(:levels AS jsonb) WHERE id = :id"),
+            {"levels": json.dumps([level]), "id": part_job_id},
+        )
+    run(engine, tool_settings)
+
+    with engine.connect() as conn:
+        rows = conn.execute(
+            text("SELECT clause, lod, passed FROM validation_results WHERE task_id = :id"), {"id": task_id}
+        ).all()
+        optimized = conn.execute(
+            text("SELECT optimized_lods FROM part_jobs WHERE id = :id"), {"id": part_job_id}
+        ).scalar_one()
+    assert {(r.clause, r.lod) for r in rows} == {(c, lod) for c in ("format", "P1", "E3") for lod in (0, 1)}
+    assert all(r.passed for r in rows)
+    assert [m["level"] for m in optimized] == [1]
+    packed = tool_settings.storage_dir / optimized[0]["glb"]
+    assert packed.name == "optimized_lod1.glb"
+    assert "KHR_mesh_quantization" in gltf_json(packed)["extensionsRequired"]
+    assert queued(engine) == ["catalog"]
+
+
+@needs_gltfpack
+def test_a_part_without_levels_keeps_none_on_record(
+    engine: Engine, tool_settings: Settings, part_job_id: UUID, task_id: UUID
+) -> None:
+    """Normalized before migration 0012: NULL stays NULL ("not recorded"), not an empty chain."""
+    run(engine, tool_settings)
+    with engine.connect() as conn:
+        optimized = conn.execute(
+            text("SELECT optimized_lods FROM part_jobs WHERE id = :id"), {"id": part_job_id}
+        ).scalar_one()
+    assert optimized is None
+
+
 def test_a_broken_optimized_file_is_quarantined(
     engine: Engine, tool_settings: Settings, job_id: UUID, part_job_id: UUID, task_id: UUID,
     tmp_path: Path,
