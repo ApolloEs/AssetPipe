@@ -77,6 +77,39 @@ report goes to `storage/eval/`):
 The dashboard counts how often you agreed with each judge version in suggest
 mode.
 
+### Batches (decision 0013)
+
+**New job → Many prompts at once** (`/jobs/batch`) takes one prompt per line,
+with shared settings (mode, profile, gate mode, default size, provider):
+
+    0.25; a ceramic teapot
+    1.2; a wooden barrel
+    a potted fern            <- takes the default size
+
+Lines starting with `#` are skipped. A CSV upload works too: a header row with
+`prompt` and optionally `size`, `profile`, `seed`. Each line is checked like a
+job submitted alone; one invalid line refuses the whole batch, with the line
+named, and nothing is stored. Resubmitting the same form returns the batch
+already made. As JSON:
+
+    curl -X POST localhost:8000/assets/batches -H 'Content-Type: application/json' -d '{
+      "idempotency_key": "tavern-1", "name": "tavern",
+      "defaults": {"mode": "single", "declared_size_meters": 1, "gate_mode": "suggest"},
+      "text": "0.25; a ceramic teapot
+a wooden barrel"}'
+
+A batch's prompts count toward `GPU_BATCH_START` like any others, so a batch at
+least that big rents at once. "Start the GPU now" (`"run_now": true`) presses
+Run now as well.
+
+The batch's page (`/batches/<id>`) shows progress, the total cost and the cost
+per shipped asset, contract results per clause, the judge's agreement, and a
+contact sheet of turntables. **Review** opens the gates filtered to the batch,
+one job at a time, with keys: `1`–`4` pick a candidate, `a` accepts, `r`
+regenerates (type a reason, then Ctrl+Enter), `n`/`p` skip and go back, `?`
+lists them all. After each decision the next job opens. Any gate page takes
+`?batch=<id>` and `?focus=1`.
+
 ### What's in the browser
 
 - **Dashboard** (`/`): what waits at each gate, queue depth per stage, which
@@ -93,7 +126,10 @@ mode.
   and the shipped model.
 - **New job** (`/jobs/new`): the submission form. The same rules as `POST /assets`;
   a double click or a resubmit returns the job already made.
-- **Concept gate** and **asset gate**: the two human decisions.
+- **Batches** (`/batches`, `/jobs/batch`): many prompts at once, and each batch's
+  progress and cost (above).
+- **Concept gate** and **asset gate**: the two human decisions, filtered to a
+  batch and one at a time when you want.
 - **Studies** (`/studies`): the same prompts made with different generation
   settings, side by side (below).
 
