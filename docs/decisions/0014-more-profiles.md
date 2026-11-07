@@ -1,6 +1,6 @@
 # 0014: Four more profiles, the front, and the grip
 
-Status: built, 8 Nov 2026. The live check (a 20-prompt batch, five per new
+Status: built, 7 Nov 2026. The live check (a 20-prompt batch, five per new
 profile, in suggest mode on one rental) is still to run, and the profiles'
 numbers are starting points it will tune.
 

@@ -2,7 +2,7 @@
 
 Revision ID: 0015
 Revises: 0014
-Create Date: 2026-11-08 12:00:00
+Create Date: 2026-11-07 19:00:00
 
 Step 8 says which side of an asset is its front (decision 0014):
 
