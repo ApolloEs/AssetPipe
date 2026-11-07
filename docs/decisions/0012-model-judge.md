@@ -1,7 +1,7 @@
 # 0012: A model judge at both gates
 
-Status: built, 7 Nov 2026. Not yet trusted: no judge version has earned auto
-mode (below). Suggest mode is ready; its run on real jobs is still to come.
+Status: built, 7 Nov 2026, and checked live on a rented A10 the same day.
+Not yet trusted: no judge version has earned auto mode (below).
 
 ## Context
 
@@ -105,10 +105,31 @@ What this says:
   you are there. `haiku-think` is in models.yaml for comparison. Auto stays
   off for both judges.
 
+## The live check, 7 Nov 2026
+
+Three trellis2 prompts in suggest mode (barrel, fire hydrant, teapot) on one A10
+session: 36 minutes, $0.253 charged by vast.ai, $0.0024 for the five judge calls.
+
+- Every concept suggestion was accept at confidence 0.7, unflagged. Claude
+  confirmed the judge's pre-selected image for the barrel and the hydrant
+  (their reasons say "live check by Claude"; they count as decisions by
+  `user`). The teapot was left for the timeout.
+- The previews rendered upright on both real meshes. The asset judge accepted
+  the barrel at 0.85 with no flags, and the hydrant at 0.8 flagged
+  texture_wrong (a darker red). The hydrant was accepted by hand.
+- When the gate grace ran out, the gpu-manager applied the barrel's suggestion
+  (`timeout_applied`, reason "timeout: …"). The teapot's 0.7 suggestion was
+  marked waiting ("confidence 0.70 is below 0.8") and still waits for you.
+- Found and fixed: the timeout marks suggestions you already decided as stale,
+  and the dashboard's agreement count had left stale judgements out, so
+  exactly the rounds you confirmed were dropped. It now counts them.
+- An applied asset accept sends no GPU work, so after it the rental only
+  holds for the next grace period; it was released by hand here.
+
 ## Still open
 
-- Sonnet 5.5 on the same eval (about $0.67), and prompts that state your real
-  criteria: detail level, size in the frame, every part visible.
-- Suggest mode on real jobs (a GPU session), which is what builds an agreement
-  record big enough to trust: the dashboard counts it per version.
+- Prompts that state your real criteria: detail level, size in the frame,
+  every part visible. (Sonnet 5.5 on the eval was declined for now.)
+- More suggest-mode use on real jobs, which is what builds an agreement record
+  big enough to trust: the dashboard counts it per version.
 - Auto for a version that earns it.
