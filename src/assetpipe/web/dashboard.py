@@ -234,6 +234,8 @@ def _judge(conn: Connection) -> dict[str, Any]:
     """The judge per version and gate (decision 0012): how often you decided as it
     judged, on the rounds you decided yourself after it answered (suggest mode,
     or auto when it waited for you); and what it decided alone, and its spend.
+    A suggestion you decided is later swept as stale by suggest mode's timeout,
+    so stale judgements count too: what matters is that your decision followed.
 
     Accept or not: its accept against yours (its edit and regenerate, and your
     edit, regenerate, back, kill or reject, all mean "not as it is"). Same pick:
@@ -255,7 +257,7 @@ def _judge(conn: Connection) -> dict[str, Any]:
                   AND d.decided_at >= g.created_at
                 ORDER BY d.decided_at LIMIT 1
             ) d ON true
-            WHERE g.status = 'ok' AND g.outcome IN ('suggested', 'waiting') AND d.decided_by = 'user'
+            WHERE g.status = 'ok' AND g.outcome IN ('suggested', 'waiting', 'stale') AND d.decided_by = 'user'
             GROUP BY g.version, g.gate
             ORDER BY g.version, g.gate
             """

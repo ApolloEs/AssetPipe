@@ -325,3 +325,20 @@ def test_the_gate_preselects_the_judges_pick_and_the_dashboard_counts_your_agree
     assert response.status_code == 303
     dashboard = client.get("/dashboard").get_data(as_text=True)
     assert "Judge agreement" in dashboard and "concept gate: accept or not 1 of 1" in dashboard
+
+
+def test_your_decision_still_counts_after_the_timeout_sweeps_the_suggestion_as_stale(
+    engine: Engine, settings: Settings, job_id: UUID, fake_fixture_provider, client,
+) -> None:
+    """Found in the live check: the rounds you confirmed dropped out of the agreement count."""
+    from assetpipe.gates.service import Gates
+    from assetpipe.judge.timeout import apply_due
+
+    at_concept_gate(engine, job_id, "suggest", provider="trellis2")
+    run_judge(engine, settings, FakeJudge(judgement()), fake_fixture_provider, job_id)
+    client.post(f"/gates/concept/{job_id}", data={"decision": "accept", "chosen": "1", "mode": "single",
+                                                   "profile": "prop"})
+    with engine.begin() as conn:
+        apply_due(conn, Gates({"fixture": fake_fixture_provider}, settings.profiles_dir), 1)
+    assert judgements(engine, job_id)[0].outcome == "stale"
+    assert "concept gate: accept or not 1 of 1" in client.get("/dashboard").get_data(as_text=True)
