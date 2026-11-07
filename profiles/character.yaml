@@ -13,7 +13,7 @@ origin: base_center  # between the feet, on the ground
 max_triangles: 30000
 max_texture_size: 4096
 texture_size: 2048       # what normalize bakes; at most max_texture_size
-max_file_bytes: 16777216 # 16 MiB; exceeding it is a warning, not a failure
+max_file_bytes: 25165824 # 24 MiB: 2048 px maps reached 21 MB in the step 8 batch; a warning
 # Three levels: 2048, 1024, 512.
 lods: [1.0, 0.5, 0.25]
 

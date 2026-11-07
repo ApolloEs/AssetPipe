@@ -14,7 +14,7 @@ origin: base_center  # the ground under the middle of the vehicle
 max_triangles: 40000
 max_texture_size: 4096
 texture_size: 2048       # what normalize bakes; at most max_texture_size
-max_file_bytes: 16777216 # 16 MiB; exceeding it is a warning, not a failure
+max_file_bytes: 25165824 # 24 MiB: 2048 px maps reached 21 MB in the step 8 batch; a warning
 # Four levels, each half the triangles and texture of the one above:
 # 2048, 1024, 512, 256.
 lods: [1.0, 0.5, 0.25, 0.125]

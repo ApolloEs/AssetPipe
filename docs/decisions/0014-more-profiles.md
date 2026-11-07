@@ -1,8 +1,7 @@
 # 0014: Four more profiles, the front, and the grip
 
-Status: built, 7 Nov 2026. The live check (a 20-prompt batch, five per new
-profile, in suggest mode on one rental) is still to run, and the profiles'
-numbers are starting points it will tune.
+Status: done, 7 Nov 2026, with the live check below: a 20-prompt batch,
+five per new profile, in suggest mode on one RTX 3090.
 
 ## Context
 
@@ -106,3 +105,50 @@ longest one. Kit mode's K clauses are where that belongs.
   as generated, and only a `front_required` profile's A3 would refuse one.
 - The asset judge's prompt changed, so it is a new judge version with an
   empty agreement record.
+
+## The live check (7 Nov, RTX 3090 at $0.29/h, $0.48 charged)
+
+20 prompts, five per new profile, each line naming its profile, in suggest
+mode on one rental: 82 minutes from contract to release, 12 of them booting.
+18 assets cataloged, about $0.027 each; every hard clause passed on them.
+
+| Profile | Cataloged | Not shipped | Warnings on LOD0 |
+|---|---|---|---|
+| vehicle | 3 of 5 | the hatchback, rejected at the asset gate (artifacts on the side the concept hid, F24); the rowing boat, moved to prop | C5, C6; D3 on 2 |
+| character | 4 of 5 | the knight, quarantined by D4: LOD1 and LOD2 lost 11% of one side, a thin part meshoptimizer drops (F25) | C5, C6; D3 on 2 |
+| handheld | 5 of 5 | | C6; A1g on the torch |
+| small_item | 5 of 5 | | C5, C6 on some; the apple none |
+
+- **The front reached the catalog.** All 19 asset accepts recorded one: the
+  truck was turned from its left view and the wagon from its right; the
+  rest faced front as generated. The asset judge named a front on all 4
+  meshes it judged, starting with the hatchback: "the front view shows the
+  grille and headlamps".
+- **Previews came too late for most asset gates.** The preview stage runs on
+  the one general worker, behind normalize's bakes (minutes each, at 2048
+  px), so most meshes reached the asset gate before their four views, and
+  were decided before the asset judge could run: 25 previews rendered, 4
+  were judged. Open: run previews ahead of normalize in the claim order, or
+  a second worker (`--scale worker=2`).
+- **The grip** was found on 4 of 5 handheld items (the longsword's band was
+  3 cuts tall, the shortest that counts). The torch's head is barely wider
+  than its shaft (0.73 of the widest cut, over the 0.7 line), so its origin
+  went to the base and A1g warned, as designed.
+- **Staging** reached every first round. It also misfired once: "all of its
+  wheels or supports visible" drew wheels under the rowing boat on three
+  regenerates, because staging and the gate's pre-selection followed the
+  requested vehicle while the reviewer kept picking prop. Fixed the same day:
+  a regenerate or an edit records the profile picked, and the next round
+  follows it; the vehicle profile has no staging phrase now (the template
+  already asks for every part to be visible). The boat shipped as a prop
+  after an edit.
+- **Tuned:** vehicle and character allow 24 MiB before D3 warns (2048 px
+  maps made files up to 21 MB). The budgets held: every asset used 96–99% of
+  its profile's triangles.
+- **The judge** suggested accept on every concept round at confidence 0.4 to
+  0.7, mostly flagged, so the timeout applied none; every gate was a
+  person's decision.
+- Also covers step 7's live check: a batch of more than ten prompts in
+  suggest mode on one on-demand rental, its page showing the total and the
+  cost per asset.
+
