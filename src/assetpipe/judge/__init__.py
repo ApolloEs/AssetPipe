@@ -4,8 +4,26 @@ from __future__ import annotations
 
 from assetpipe.config import Settings
 from assetpipe.judge.core import Judge
-from assetpipe.llm.backends import build_backend
-from assetpipe.llm.config import load_models
+from assetpipe.llm.backends import api_key, build_backend
+from assetpipe.llm.config import JUDGE_ROLES, load_models
+
+
+def gate_modes(settings: Settings) -> tuple[str, ...]:
+    """The gate modes a new job may choose: manual always; suggest when both
+    judges' models have their keys; auto when, besides, you switched auto on
+    for a judge role in models.yaml (a gate whose judge has it off waits for
+    a person even in auto)."""
+    models = load_models()
+    if not all(api_key(models.role(role)[1], settings.llm_keys)[0] for role in JUDGE_ROLES):
+        return ("manual",)
+    if any(models.roles[role].auto for role in JUDGE_ROLES):
+        return ("manual", "suggest", "auto")
+    return ("manual", "suggest")
+
+
+def default_gate_mode(settings: Settings) -> str:
+    """GATE_MODE when the judges can offer it, otherwise manual."""
+    return settings.gate_mode if settings.gate_mode in gate_modes(settings) else "manual"
 
 
 def build_judge(role: str, settings: Settings, model: str | None = None) -> Judge | None:

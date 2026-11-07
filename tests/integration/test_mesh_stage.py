@@ -166,8 +166,9 @@ def test_nothing_runs_past_the_asset_gate(
 ) -> None:
     run_mesh(engine, settings, provider)
     with engine.connect() as conn:
-        others = conn.execute(text("SELECT count(*) FROM tasks WHERE stage <> 'mesh'")).scalar_one()
-    assert others == 0  # the normalize task is the asset gate's to create
+        others = conn.execute(text("SELECT stage FROM tasks WHERE stage <> 'mesh'")).scalars().all()
+    # Only the gate's preview: the normalize task is the asset gate's to create
+    assert others == ["preview"]
 
 
 class SeedRecorder:

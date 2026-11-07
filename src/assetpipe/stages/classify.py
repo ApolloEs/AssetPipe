@@ -11,6 +11,10 @@ The write is guarded twice:
   could be compared with a choice made without it, and would count as agreement.
   It is dropped and logged instead. So is one for a prompt that a regenerate
   has since replaced: the task queued with the new prompt classifies that one.
+
+For a judged job (gate_mode suggest or auto), the concept judge waits for both
+this answer and the candidates; this stage enqueues it when the candidates
+came first.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ from sqlalchemy import Connection, text
 from assetpipe.classifier.base import Classifier, ClassifierError
 from assetpipe.contract.profile import list_profiles
 from assetpipe.costs.prices import api_call_cost
-from assetpipe.queue.tasks import Outcome
+from assetpipe.queue.tasks import NewTask, Outcome, enqueue
 from assetpipe.worker.stage import Stage, StageContext
 
 log = logging.getLogger(__name__)
@@ -75,13 +79,18 @@ def make_classify_stage(classifier: Classifier) -> Stage:
                         suggestion_reason = :reason
                     WHERE id = :id AND classifier_status = 'not_run' AND prompt = :prompt
                       AND status IN ('QUEUED', 'CONCEPT_REVIEW')
+                    RETURNING status, gate_mode
                     """
                 ),
                 values,
-            ).rowcount
+            ).one_or_none()
             if not written:
                 log.info("job %s: decided or re-prompted before %s answered, suggestion dropped",
                          ctx.lease.job_id, classifier.version)
+            # The candidates came first: the judge has both halves now (see the
+            # concept stage, which enqueues it when the suggestion came first)
+            elif written.status == "CONCEPT_REVIEW" and written.gate_mode != "manual":
+                enqueue(conn, NewTask("judge", ctx.lease.job_id))
             # The call was charged either way, so its cost is recorded either way
             if billed and classifier.billed_as:
                 conn.execute(

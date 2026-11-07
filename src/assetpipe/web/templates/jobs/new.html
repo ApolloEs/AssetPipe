@@ -67,6 +67,19 @@
     </label>
     {% endif %}
 
+    {% if gate_modes | length > 1 %}
+    {% set chosen_mode = values.gate_mode or default_gate_mode %}
+    <label class="field">Gates
+      <span class="hint">suggest: the judge pre-selects and you confirm. auto: the judge decides when
+        confident and unflagged, and waits for you otherwise. It never kills or rejects.</span>
+      <select name="gate_mode">
+        {% for mode in gate_modes %}
+        <option value="{{ mode }}" {% if chosen_mode == mode %}selected{% endif %}>{{ mode }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+
     <details class="advanced" {% if values.seed or values.pipeline_type %}open{% endif %}>
       <summary>Advanced</summary>
       <label class="field">Seed <span class="hint">optional; chosen at random when empty</span>

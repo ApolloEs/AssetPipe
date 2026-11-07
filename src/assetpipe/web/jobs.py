@@ -22,6 +22,7 @@ from werkzeug.wrappers import Response
 
 from assetpipe.contract.profile import list_profiles
 from assetpipe.generation import TRELLIS_PIPELINE_TYPES
+from assetpipe.judge import default_gate_mode, gate_modes
 from assetpipe.web import services
 from assetpipe.web.api import DEFAULT_PROVIDER, submit_job, validate
 
@@ -46,6 +47,8 @@ def _body(form: ImmutableMultiDict) -> dict[str, Any]:
             body["declared_size_meters"] = size
     if form.get("provider"):
         body["provider"] = form["provider"]
+    if form.get("gate_mode"):
+        body["gate_mode"] = form["gate_mode"]
     # Empty: the confirmed profile's resolution
     if form.get("pipeline_type"):
         body["generation"] = {"pipeline_type": form["pipeline_type"]}
@@ -69,6 +72,8 @@ def _render(values: dict[str, str], errors: list[str], status: int = 200) -> tup
         providers=sorted(svc.providers),
         fixture_names=getattr(default, "asset_names", None),
         pipeline_types=TRELLIS_PIPELINE_TYPES,
+        gate_modes=gate_modes(svc.settings),
+        default_gate_mode=default_gate_mode(svc.settings),
     ), status
 
 
@@ -81,7 +86,8 @@ def new_job() -> tuple[str, int]:
 def submit_new_job() -> Response | tuple[str, int]:
     svc = services()
     form = request.form
-    job, errors = validate(_body(form), svc.providers, svc.settings.profiles_dir)
+    job, errors = validate(_body(form), svc.providers, svc.settings.profiles_dir,
+                           gate_modes=gate_modes(svc.settings), default_gate_mode=default_gate_mode(svc.settings))
     if errors:
         # Nothing was stored, so the same key is still unused
         return _render(form.to_dict(), errors, 422)

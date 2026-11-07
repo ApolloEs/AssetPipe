@@ -12,6 +12,9 @@ in the response is the confirmed one: null until the gate decides.
 
 `generation` (optional) overrides the profile's generation settings for this
 job, e.g. {"pipeline_type": "1024_cascade"}, for experiments (decision 0010).
+
+`gate_mode` (optional): manual, suggest or auto (decision 0012), among those
+the judges can offer. Without one, GATE_MODE applies when it can.
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ import json
 import math
 import secrets
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
@@ -30,6 +33,7 @@ from sqlalchemy import Connection, Engine, Row, text
 
 from assetpipe import generation
 from assetpipe.contract.profile import ProfileError, load_profile
+from assetpipe.judge import default_gate_mode, gate_modes
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, enqueue
 from assetpipe.web import services
@@ -49,14 +53,18 @@ COMPARED = ("prompt", "requested_mode", "requested_profile", "declared_size_mete
 JOB_COLUMNS = """
     id, status, prompt, requested_mode, suggested_mode, confirmed_mode,
     requested_profile, suggested_profile, profile, classifier_status,
-    declared_size_meters, provider, seed, generation, created_at, updated_at
+    declared_size_meters, provider, seed, generation, gate_mode, created_at, updated_at
 """
 
 
 def validate(
-    body: Any, providers: Mapping[str, Provider], profiles_dir: Path
+    body: Any, providers: Mapping[str, Provider], profiles_dir: Path, *,
+    gate_modes: Sequence[str] = ("manual",), default_gate_mode: str = "manual",
 ) -> tuple[dict[str, Any], list[str]]:
-    """Check a submission. Returns (clean values, errors). Errors empty means valid"""
+    """Check a submission. Returns (clean values, errors). Errors empty means valid
+
+    gate_modes: the modes the judges can offer now; default_gate_mode: one of them.
+    """
     if not isinstance(body, dict):
         return {}, ["body must be a JSON object"]
 
@@ -133,6 +141,13 @@ def validate(
         if not problems:
             job["generation"] = settings or None
 
+    gate_mode = body.get("gate_mode") or default_gate_mode
+    if gate_mode not in gate_modes:
+        errors.append(f"gate_mode must be one of {', '.join(gate_modes)} "
+                      "(suggest and auto need the judges' API keys; auto, switching on in models.yaml)")
+    else:
+        job["gate_mode"] = gate_mode
+
     if "seed" in body:
         seed = body["seed"]
         if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= MAX_SEED:
@@ -158,6 +173,7 @@ def job_json(row: Row) -> dict[str, Any]:
         "provider": row.provider,
         "seed": row.seed,
         "generation": row.generation,
+        "gate_mode": row.gate_mode,
         "created_at": row.created_at.isoformat(),
         "updated_at": row.updated_at.isoformat(),
         "links": {"self": url_for("api.get_job", job_id=row.id)},
@@ -186,6 +202,7 @@ def submit_job(engine: Engine, job: dict[str, Any]) -> tuple[Row, Submitted]:
     seed_sent = "seed" in job
     job.setdefault("seed", secrets.randbelow(2**31))
     job.setdefault("generation", None)
+    job.setdefault("gate_mode", "manual")
 
     with engine.begin() as conn:
         # ON CONFLICT: a concurrent duplicate waits for the first insert to commit
@@ -194,9 +211,9 @@ def submit_job(engine: Engine, job: dict[str, Any]) -> tuple[Row, Submitted]:
             text(
                 """
                 INSERT INTO jobs (idempotency_key, prompt, requested_profile, declared_size_meters,
-                                    provider, seed, requested_mode, generation)
+                                    provider, seed, requested_mode, generation, gate_mode)
                 VALUES (:idempotency_key, :prompt, :requested_profile, :declared_size_meters,
-                        :provider, :seed, :requested_mode, CAST(:generation_json AS jsonb))
+                        :provider, :seed, :requested_mode, CAST(:generation_json AS jsonb), :gate_mode)
                 ON CONFLICT (idempotency_key) DO NOTHING
                 RETURNING id
                 """
@@ -222,7 +239,8 @@ def submit() -> tuple[Response, int] | tuple[Response, int, dict[str, str]]:
     if body is None:
         return jsonify(errors=["body must be JSON (Content-Type: application/json)"]), 400
 
-    job, errors = validate(body, svc.providers, svc.settings.profiles_dir)
+    job, errors = validate(body, svc.providers, svc.settings.profiles_dir,
+                           gate_modes=gate_modes(svc.settings), default_gate_mode=default_gate_mode(svc.settings))
     if errors:
         return jsonify(errors=errors), 422
 

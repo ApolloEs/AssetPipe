@@ -31,6 +31,8 @@ from types import FrameType
 from sqlalchemy.exc import OperationalError
 
 from assetpipe.classifier import build_classifier
+from assetpipe.judge import build_judge
+from assetpipe.llm.config import JUDGE_ROLES
 from assetpipe.config import ConfigError, get_settings
 from assetpipe.db.engine import get_engine
 from assetpipe.db.schema import SchemaOutOfDate, check_schema
@@ -137,8 +139,11 @@ def main() -> int:
 
     classifier = build_classifier(settings)
     log.info("classifier: %s", classifier.version)
+    judges = {role: build_judge(role, settings) for role in JUDGE_ROLES}
+    for role, judge in judges.items():
+        log.info("%s: %s", role, judge.version if judge else "no key: gates wait for a person")
 
-    stages, route = route_for(settings.worker_role, build_stages(providers, classifier), providers)
+    stages, route = route_for(settings.worker_role, build_stages(providers, classifier, judges), providers)
     log.info("worker %s (%s) handles: %s", settings.worker_id, settings.worker_role, ", ".join(stages))
 
     stop = threading.Event()

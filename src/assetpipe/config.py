@@ -49,6 +49,13 @@ class Settings:
     anthropic_api_key: str | None = field(default=None, repr=False)
     # Every *_API_KEY variable, for the models models.yaml names (api_key_env)
     llm_keys: Mapping[str, str] = field(default_factory=dict, repr=False)
+    # The model judge at both gates (decision 0012). A new job's gate mode when
+    # it names none: manual (a person decides), suggest or auto. A mode the
+    # judges cannot offer (no key, auto not switched on) falls back to manual.
+    gate_mode: str = "manual"
+    # How often the judge may regenerate (or edit) at one gate on its own,
+    # in auto mode, before the gate waits for a person
+    judge_max_regenerates: int = 1
 
     # Real generation on a rented GPU (gpu/, decision 0004). Without a URL only
     # the fixture provider exists.
@@ -88,6 +95,7 @@ class Settings:
 
 
 WORKER_ROLES = ("general", "gpu")
+GATE_MODES = ("manual", "suggest", "auto")
 
 
 def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
@@ -149,6 +157,8 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         anthropic_api_key=env.get("ANTHROPIC_API_KEY", "").strip() or None,
         llm_keys={name: value.strip() for name, value in env.items()
                   if name.endswith("_API_KEY") and value.strip()},
+        gate_mode=text_or_none("GATE_MODE") or "manual",
+        judge_max_regenerates=integer("JUDGE_MAX_REGENERATES", 1),
         gpu_url=env.get("GPU_URL", "").strip().rstrip("/") or None,
         trellis_pipeline_type=env.get("TRELLIS_PIPELINE_TYPE", "").strip() or "512",
         generated_output_licence=(
@@ -170,6 +180,10 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         gpu_max_session_hours=optional_number("GPU_MAX_SESSION_HOURS"),
     )
 
+    if settings.gate_mode not in GATE_MODES:
+        errors.append(f"GATE_MODE must be one of {', '.join(GATE_MODES)}, got {settings.gate_mode!r}")
+    if settings.judge_max_regenerates < 0:
+        errors.append("JUDGE_MAX_REGENERATES must be 0 or more")
     if settings.worker_role not in WORKER_ROLES:
         errors.append(f"WORKER_ROLE must be one of {', '.join(WORKER_ROLES)}, got {settings.worker_role!r}")
     if settings.worker_role == "gpu" and not settings.gpu_url:

@@ -23,7 +23,7 @@ from sqlalchemy import Connection, text
 
 from assetpipe.costs.gpu import record_gpu_seconds
 from assetpipe.providers.base import Provider
-from assetpipe.queue.tasks import Outcome
+from assetpipe.queue.tasks import NewTask, Outcome, enqueue
 from assetpipe.stages import provider_for
 from assetpipe.worker.stage import Stage, StageContext
 
@@ -82,7 +82,7 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
         def apply(conn: Connection) -> None:
             # Only a job still waiting for concepts moves on. A job killed
             # meanwhile stays killed; the candidates are simply not shown.
-            conn.execute(
+            stored = conn.execute(
                 text(
                     """
                     UPDATE jobs SET
@@ -91,6 +91,7 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
                         provider_model_version = :version,
                         status = 'CONCEPT_REVIEW'
                     WHERE id = :id AND status = 'QUEUED'
+                    RETURNING classifier_status, gate_mode
                     """
                 ),
                 {
@@ -98,7 +99,12 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
                     "version": provider.model_version,
                     "id": ctx.lease.job_id,
                 },
-            )
+            ).one_or_none()
+            # The judge waits for both halves: these candidates and the classifier's
+            # answer. Whichever stage finishes second enqueues it; the row lock
+            # this UPDATE takes makes sure exactly one of them sees both.
+            if stored and stored.gate_mode != "manual" and stored.classifier_status != "not_run":
+                enqueue(conn, NewTask("judge", ctx.lease.job_id))
             # The generation happened either way, so its cost is recorded either
             # way: the image count, and the GPU time with its dollars.
             conn.execute(

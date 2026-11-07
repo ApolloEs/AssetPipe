@@ -239,19 +239,24 @@ def _openai_usage(model: str, body: Any) -> Usage | None:
 # --- choosing ---------------------------------------------------------------------
 
 
-def build_backend(spec: ModelSpec, keys: Mapping[str, str], *, max_retries: int = 1) -> Backend | None:
-    """The model's backend, or None when its API key is not configured.
+def api_key(spec: ModelSpec, keys: Mapping[str, str]) -> tuple[bool, str | None]:
+    """(usable, key). keys: the environment's *_API_KEY values (Settings.llm_keys).
 
-    keys: the environment's *_API_KEY values (Settings.llm_keys). A Claude model
-    reads ANTHROPIC_API_KEY unless api_key_env names another. An
+    A Claude model reads ANTHROPIC_API_KEY unless api_key_env names another. An
     openai_compatible model without api_key_env needs no key (a local server).
     """
-    if spec.backend == "anthropic":
-        key = keys.get(spec.api_key_env or "ANTHROPIC_API_KEY")
-        if not key:
-            return None
-        return AnthropicBackend(anthropic.Anthropic(api_key=key, max_retries=max_retries), spec)
-    key = keys.get(spec.api_key_env) if spec.api_key_env else None
-    if spec.api_key_env and not key:
+    name = spec.api_key_env or ("ANTHROPIC_API_KEY" if spec.backend == "anthropic" else None)
+    if name is None:
+        return True, None
+    key = keys.get(name)
+    return bool(key), key
+
+
+def build_backend(spec: ModelSpec, keys: Mapping[str, str], *, max_retries: int = 1) -> Backend | None:
+    """The model's backend, or None when its API key is not configured."""
+    usable, key = api_key(spec, keys)
+    if not usable:
         return None
+    if spec.backend == "anthropic":
+        return AnthropicBackend(anthropic.Anthropic(api_key=key, max_retries=max_retries), spec)
     return OpenAICompatibleBackend(httpx2.Client(), spec, key)

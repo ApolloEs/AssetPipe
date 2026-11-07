@@ -29,6 +29,7 @@ from assetpipe.db.engine import make_engine
 
 # Children before parents, though TRUNCATE ... CASCADE does not strictly need it.
 TABLES = (
+    "judgements",
     "kit_manifests",
     "assets",
     "cost_events",

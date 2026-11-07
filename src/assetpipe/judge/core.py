@@ -8,7 +8,9 @@ the prompt: the job's facts as text, then the images, each labelled.
 
 At the concept gate the candidates are labelled C1, C2, ... and their other
 views C1-back, C1-side, ...; the judge answers with a label and the answer is
-stored as that image's path, as the gate stores what a reviewer chose.
+stored as that image's path, as the gate stores what a reviewer chose. The
+candidates are shown in an order fixed by a hash of their paths, not the
+generator's: the first eval found a model favouring the last position.
 
 The reply is constrained to a schema and then checked again: an unknown label,
 a confidence outside 0..1, an unknown flag or a missing score is a JudgeError,
@@ -17,6 +19,7 @@ never a guess.
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,9 +36,10 @@ ASSET_FLAGS = ("missing_parts", "loose_parts", "holes", "wrong_shape", "upside_d
 PREVIEW_VIEWS = ("front", "right", "back", "left")  # the order the preview renders them
 MAX_REASON = 500
 MAX_INSTRUCTION = 300
-TIMEOUT_SECONDS = 90.0
-CONCEPT_MAX_TOKENS = 800
-ASSET_MAX_TOKENS = 500
+TIMEOUT_SECONDS = 120.0
+# Thinking tokens count toward max_tokens: room for a model that thinks first
+CONCEPT_MAX_TOKENS = 8000
+ASSET_MAX_TOKENS = 8000
 
 
 class JudgeError(LlmError):
@@ -81,10 +85,15 @@ class Judgement:
 # --- concept gate -----------------------------------------------------------------
 
 
+def presented(case: ConceptCase) -> list[Candidate]:
+    """The candidates in the order the judge sees them: shuffled, the same way every time."""
+    return sorted(case.candidates, key=lambda c: hashlib.sha256(c.path.encode()).hexdigest())
+
+
 def concept_labels(case: ConceptCase) -> dict[str, str]:
     """Label -> stored path, for every image of the round."""
     labels = {}
-    for i, candidate in enumerate(case.candidates, start=1):
+    for i, candidate in enumerate(presented(case), start=1):
         labels[f"C{i}"] = candidate.path
         for view, path in candidate.views:
             labels[f"C{i}-{view}"] = path
@@ -127,7 +136,7 @@ def concept_content(case: ConceptCase, root: Path) -> Content:
         _facts(case.prompt, case.size_m, case.profile),
         f"The candidates {'can' if case.can_edit else 'cannot'} be edited.",
     ]
-    for i, candidate in enumerate(case.candidates, start=1):
+    for i, candidate in enumerate(presented(case), start=1):
         content += [f"Candidate C{i}:", Image(root / candidate.path)]
         for view, path in candidate.views:
             content += [f"C{i}-{view}: the {view} view of candidate C{i}:", Image(root / path)]
@@ -153,7 +162,7 @@ def parse_concept(data: dict[str, Any], case: ConceptCase, usage: Usage | None) 
         raise refuse("an edit needs an instruction")
     if instruction and len(instruction) > MAX_INSTRUCTION:
         raise refuse("the instruction is too long")
-    candidates = {f"C{i}": c.path for i, c in enumerate(case.candidates, start=1)}
+    candidates = {f"C{i}": c.path for i, c in enumerate(presented(case), start=1)}
     scores = data["scores"]
     if not isinstance(scores, dict) or set(scores) != set(candidates):
         raise refuse(f"scores must cover exactly {', '.join(candidates)}")
@@ -248,6 +257,7 @@ class Judge:
         self._prompt = prompt
         self.version = version
         self.root = root
+        self.model = backend.spec.model
         self.billed_as = backend.spec.billed_as
 
     def concept(self, case: ConceptCase) -> Judgement:

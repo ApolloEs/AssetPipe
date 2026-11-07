@@ -5,8 +5,8 @@ itself, and returns an Outcome that records it and moves the part to
 ASSET_REVIEW. This is the last time the pipeline talks to a provider:
 everything after the asset gate works on the file, not the generator.
 
-It enqueues nothing: the asset gate creates the normalize task when a human
-accepts. Each asset-gate regenerate shifts the seed (mesh_seed).
+It enqueues the preview (four rendered views for the gate); the asset gate
+creates the normalize task when a decider accepts. Each asset-gate regenerate shifts the seed (mesh_seed).
 
 The generation settings (TRELLIS.2's resolution) come from the asset gate's
 regenerate, the job, or its profile, in that order (generation.resolve). What
@@ -33,7 +33,7 @@ from assetpipe import generation
 from assetpipe.contract.profile import load_profile
 from assetpipe.costs.gpu import record_gpu_seconds
 from assetpipe.providers.base import MeshParams, Provider, ProviderError
-from assetpipe.queue.tasks import Outcome
+from assetpipe.queue.tasks import NewTask, Outcome, enqueue
 from assetpipe.stages import provider_for
 from assetpipe.worker.stage import Stage, StageContext
 
@@ -114,7 +114,7 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
         def apply(conn: Connection) -> None:
             # Only a part still waiting for its mesh moves on. A part rejected
             # or killed meanwhile stays as it is.
-            conn.execute(
+            stored = conn.execute(
                 text(
                     """
                     UPDATE part_jobs SET
@@ -122,6 +122,7 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
                         raw_tri_count = :triangles,
                         raw_up_axis = :up_axis,
                         mesh_generation = CAST(:made_with AS jsonb),
+                        preview_paths = NULL,
                         status = 'ASSET_REVIEW'
                     WHERE id = :id AND status = 'GENERATING'
                     """
@@ -134,7 +135,9 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
                     "up_axis": raw.up_axis,
                     "id": ctx.lease.part_job_id,
                 },
-            )
+            ).rowcount
+            if stored:  # the four views for the gate (and its judge), rendered on the CPU
+                enqueue(conn, NewTask("preview", ctx.lease.job_id, ctx.lease.part_job_id))
             record_gpu_seconds(
                 conn, job_id=ctx.lease.job_id, part_job_id=ctx.lease.part_job_id,
                 task_id=ctx.lease.task_id, provider=part.provider, seconds=raw.gpu_seconds,

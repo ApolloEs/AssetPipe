@@ -30,6 +30,15 @@ models:
     effort: low
     price: {input_per_mtok: 0.10, output_per_mtok: 0.50}
 
+  # Haiku thinking first: the first eval found it judging no better than chance
+  # with thinking off (decision 0012)
+  haiku-think:
+    backend: anthropic
+    model: claude-haiku-5-5
+    thinking: adaptive
+    effort: medium
+    price: {input_per_mtok: 0.10, output_per_mtok: 0.50}
+
   sonnet:
     backend: anthropic
     model: claude-sonnet-5-5

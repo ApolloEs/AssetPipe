@@ -31,7 +31,7 @@ class NotCancellable(ValueError):
 
 def cancel_job(conn: Connection, job_id: UUID, reason: str | None = None) -> int:
     """Cancel one job; returns how many of its tasks were stopped. Call inside a transaction."""
-    # Lock order everywhere: parts, then the job (web/gates.py does the same)
+    # Lock order everywhere: parts, then the job (gates/service.py does the same)
     conn.execute(text("SELECT id FROM part_jobs WHERE job_id = :id ORDER BY id FOR UPDATE"), {"id": job_id})
     status = conn.execute(
         text("SELECT status FROM jobs WHERE id = :id FOR UPDATE"), {"id": job_id}

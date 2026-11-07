@@ -35,7 +35,7 @@ from assetpipe.llm.config import ModelSpec
 USAGE = Usage("claude-x", 6000, 120)
 CASE = ConceptCase(
     prompt="a ceramic teapot", size_m=0.25, can_edit=True, profile="prop: hard-surface props",
-    candidates=[Candidate("r/c1.png"), Candidate("r/c2.png", (("back", "r/c2-back.png"),))],
+    candidates=[Candidate("r/a.png"), Candidate("r/b.png", (("back", "r/b-back.png"),))],
 )
 
 
@@ -67,14 +67,14 @@ def judge(reply: dict[str, Any] | Exception) -> tuple[Judge, FakeBackend]:
 
 
 def test_every_image_of_the_round_is_labelled() -> None:
-    assert concept_labels(CASE) == {"C1": "r/c1.png", "C2": "r/c2.png", "C2-back": "r/c2-back.png"}
+    assert concept_labels(CASE) == {"C1": "r/a.png", "C2": "r/b.png", "C2-back": "r/b-back.png"}
 
 
 def test_the_concept_content_labels_each_image_before_it() -> None:
     content = concept_content(CASE, Path("/storage"))
     assert "a ceramic teapot" in content[0] and "0.25 m" in content[0] and "prop:" in content[0]
     assert content[1] == "The candidates can be edited."
-    assert content[2:4] == ["Candidate C1:", Image(Path("/storage/r/c1.png"))]
+    assert content[2:4] == ["Candidate C1:", Image(Path("/storage/r/a.png"))]
     assert content[6] == "C2-back: the back view of candidate C2:"
 
 
@@ -88,8 +88,8 @@ def test_edit_is_offered_only_when_the_provider_can_edit() -> None:
 def test_an_accept_is_stored_as_the_chosen_images_path() -> None:
     j, backend = judge(concept_reply(chosen="C2-back"))
     judgement = j.concept(CASE)
-    assert judgement.chosen == "r/c2-back.png"
-    assert judgement.scores == {"r/c1.png": 4.0, "r/c2.png": 8.5}
+    assert judgement.chosen == "r/b-back.png"
+    assert judgement.scores == {"r/a.png": 4.0, "r/b.png": 8.5}
     assert judgement.reason == "C2 shows the whole teapot"
     assert judgement.usage == USAGE
     assert backend.calls[0][0] == "the prompt"
@@ -173,18 +173,18 @@ def test_an_asset_judge_cannot_reject() -> None:
 
 
 def test_your_accept_of_a_view_counts_as_its_candidate() -> None:
-    subject = {"chosen": "r/c2-back.png", "views": {"r/c2.png": [{"view": "back", "path": "r/c2-back.png"}]}}
-    assert concept_label(subject, "accept") == "r/c2.png"
-    assert concept_label({"chosen": "r/c1.png"}, "accept") == "r/c1.png"
+    subject = {"chosen": "r/b-back.png", "views": {"r/b.png": [{"view": "back", "path": "r/b-back.png"}]}}
+    assert concept_label(subject, "accept") == "r/b.png"
+    assert concept_label({"chosen": "r/a.png"}, "accept") == "r/a.png"
     assert concept_label({"chosen": None}, "kill") == NONE
     assert concept_label({"chosen": None, "edit": {}}, "regenerate") == NONE
 
 
 def test_the_judges_edit_counts_as_none_and_its_view_as_its_candidate() -> None:
-    edit = Judgement(decision="edit", chosen="r/c1.png", instruction="x", confidence=1, flags=(), reason="r")
+    edit = Judgement(decision="edit", chosen="r/a.png", instruction="x", confidence=1, flags=(), reason="r")
     assert judge_concept_label(edit, CASE) == NONE
-    view = Judgement(decision="accept", chosen="r/c2-back.png", confidence=1, flags=(), reason="r")
-    assert judge_concept_label(view, CASE) == "r/c2.png"
+    view = Judgement(decision="accept", chosen="r/b-back.png", confidence=1, flags=(), reason="r")
+    assert judge_concept_label(view, CASE) == "r/b.png"
 
 
 def _outcome(human: str, decision: str, chosen: str | None, confidence: float = 0.9,
@@ -195,10 +195,10 @@ def _outcome(human: str, decision: str, chosen: str | None, confidence: float = 
 
 def test_the_summary_counts_agreement_picks_catches_and_would_auto() -> None:
     outcomes = [
-        _outcome("r/c2.png", "accept", "r/c2.png"),  # agreed, same pick, would auto
-        _outcome("r/c1.png", "accept", "r/c2.png"),  # agreed on accepting, another pick
+        _outcome("r/b.png", "accept", "r/b.png"),  # agreed, same pick, would auto
+        _outcome("r/a.png", "accept", "r/b.png"),  # agreed on accepting, another pick
         _outcome(NONE, "regenerate", None, confidence=0.5),  # caught, not confident
-        _outcome(NONE, "accept", "r/c1.png", flags=("cropped",)),  # missed, flagged
+        _outcome(NONE, "accept", "r/a.png", flags=("cropped",)),  # missed, flagged
         Outcome(Case("d", NONE, "", concept=CASE), error="unreachable", cost_usd=None),
     ]
     s = summarise(outcomes, threshold=0.8)
@@ -215,10 +215,16 @@ def test_judge_reads_images_from_its_root(tmp_path: Path) -> None:
 
     from assetpipe.llm.backends import AnthropicBackend
 
-    for name in ("c1.png", "c2.png", "c2-back.png"):
+    for name in ("a.png", "b.png", "b-back.png"):
         (tmp_path / "r").mkdir(exist_ok=True)
         PILImage.new("RGB", (8, 8)).save(tmp_path / "r" / name)
     backend = AnthropicBackend(SimpleNamespace(messages=None), FakeBackend.spec)  # type: ignore[arg-type]
     request = backend.request("p", concept_content(CASE, tmp_path), concept_schema(CASE), 100)
     kinds = [block["type"] for block in request["messages"][0]["content"]]
     assert kinds.count("image") == 3
+
+
+def test_candidates_are_shown_in_a_fixed_shuffled_order() -> None:
+    """Not the generator's order: the first eval found a model favouring the last position."""
+    reordered = ConceptCase(**{**CASE.__dict__, "candidates": list(reversed(CASE.candidates))})
+    assert concept_labels(reordered) == concept_labels(CASE)
