@@ -10,7 +10,10 @@ job.json, written by stages/catalog.py:
       "frames_dir": "frames",      frame_0.png ... frame_<n-1>.png are written here
       "frames": 8,                 views evenly spaced around the asset
       "size": 256,                 square, in pixels
-      "samples": 32                Cycles samples per pixel (denoised)
+      "samples": 32,               Cycles samples per pixel (denoised)
+      "up_axis": "+Z"              optional: where up points in the file (glTF
+                                   axes). The raw mesh's preview passes the
+                                   generator's; a finished asset is upright.
     }
 
 Rendered with the asset's own baked materials, so the catalog shows what the
@@ -27,7 +30,7 @@ import sys
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Quaternion, Vector
 
 ELEVATION = math.radians(25.0)  # a three-quarter view from slightly above
 FIELD_OF_VIEW = math.radians(40.0)
@@ -39,6 +42,35 @@ def import_asset(path: str) -> None:
     bpy.ops.import_scene.gltf(filepath=path)  # reads KHR_mesh_quantization too
     if not any(obj.type == "MESH" for obj in bpy.context.scene.objects):
         raise RuntimeError(f"{path} contains no mesh")
+
+
+def axis_vector(axis: str) -> Vector:
+    """A glTF axis name ("+Y") as a direction in Blender space, as in normalize.py.
+
+    The glTF importer maps glTF (x, y, z) to Blender (x, -z, y).
+    """
+    sign = 1.0 if axis[0] == "+" else -1.0
+    gltf = {"X": (1, 0, 0), "Y": (0, 1, 0), "Z": (0, 0, 1)}[axis[1]]
+    x, y, z = (sign * c for c in gltf)
+    return Vector((x, -z, y))
+
+
+def stand_upright(up_axis: str) -> None:
+    """Turn the whole scene so the file's up points up (Blender +Z).
+
+    The same quarter turns as normalize.py's orient(), applied to the root
+    objects only: children follow their parents.
+    """
+    source, target = axis_vector(up_axis), Vector((0.0, 0.0, 1.0))
+    if source.dot(target) < -0.5:  # upside down: a fixed half-turn, never a diagonal
+        rotation = Quaternion(Vector((1.0, 0.0, 0.0)), math.pi)
+    else:
+        rotation = source.rotation_difference(target)
+    matrix: Matrix = rotation.to_matrix().to_4x4()
+    for obj in bpy.context.scene.objects:
+        if obj.parent is None:
+            obj.matrix_world = matrix @ obj.matrix_world
+    bpy.context.view_layer.update()  # matrix_world of the children, for world_bounds
 
 
 def world_bounds() -> tuple[Vector, float]:
@@ -119,6 +151,8 @@ def main() -> None:
         raise SystemExit("usage: blender ... --python blender/turntable.py -- job.json")
     job = json.loads(Path(args[0]).read_text(encoding="utf-8"))
     import_asset(job["input"])
+    if job.get("up_axis"):
+        stand_upright(job["up_axis"])
     setup_look(job.get("samples", 32), job.get("size", 256))
     render_frames(Path(job["frames_dir"]), job.get("frames", 8))
     print(f"turntable: rendered {job.get('frames', 8)} frames")

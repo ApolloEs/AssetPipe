@@ -46,11 +46,11 @@ def l_shape() -> trimesh.Trimesh:
     return shape
 
 
-def render(tmp_path: Path, glb: Path) -> subprocess.CompletedProcess:
+def render(tmp_path: Path, glb: Path, **extra) -> subprocess.CompletedProcess:
     job = tmp_path / "turntable.json"
     job.write_text(json.dumps({
         "input": str(glb), "frames_dir": str(tmp_path / "frames"),
-        "frames": FRAMES, "size": SIZE, "samples": 4,
+        "frames": FRAMES, "size": SIZE, "samples": 4, **extra,
     }), encoding="utf-8")
     return subprocess.run(
         [BLENDER, "--background", "--factory-startup", "--python-exit-code", "1",
@@ -101,3 +101,21 @@ def test_a_broken_input_exits_non_zero(tmp_path: Path) -> None:
     bad.write_text("not a mesh")
     assert render(tmp_path, bad).returncode != 0
     assert not (tmp_path / "frames" / "frame_0.png").exists()
+
+
+def silhouette(frame: Path) -> tuple[int, int]:
+    """Width and height of what is drawn in a frame."""
+    left, top, right, bottom = Image.open(frame).getchannel("A").getbbox()
+    return right - left, bottom - top
+
+
+@pytest.mark.parametrize(("up_axis", "upright"), [(None, False), ("+X", True)])
+def test_a_lying_mesh_stands_up_when_its_up_axis_is_given(tmp_path: Path, up_axis, upright) -> None:
+    """The raw mesh's preview: a post lying along glTF +X, whose real up is +X."""
+    glb = tmp_path / "post.glb"
+    glb.write_bytes(trimesh.Scene(trimesh.creation.box(extents=(1.0, 0.2, 0.2))).export(file_type="glb"))
+    extra = {"frames": 1} | ({"up_axis": up_axis} if up_axis else {})
+    completed = render(tmp_path, glb, **extra)
+    assert completed.returncode == 0, completed.stdout[-3000:] + completed.stderr[-3000:]
+    width, height = silhouette(tmp_path / "frames" / "frame_0.png")
+    assert (height > width) is upright
