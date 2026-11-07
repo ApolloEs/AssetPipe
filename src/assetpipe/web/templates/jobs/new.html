@@ -3,7 +3,8 @@
 
 {% block content %}
 <h1>New job</h1>
-<p class="lead">Describe one asset. The classifier suggests a mode and a profile, and you confirm both at the concept gate.</p>
+<p class="lead">Describe one asset. The classifier suggests a mode and a profile, and you confirm both at the concept gate.
+  <a href="{{ url_for('batches.new_batch') }}">Many prompts at once</a>.</p>
 
 {% if errors %}
 <div class="flash flash-error" role="alert">

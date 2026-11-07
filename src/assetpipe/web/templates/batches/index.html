@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% from "_macros.html" import when %}
+{% block title %}Batches{% endblock %}
+
+{% block content %}
+<h1>Batches</h1>
+<p class="lead">Prompts submitted together. <a href="{{ url_for('batches.new_batch') }}">New batch</a>.</p>
+
+{% if listed %}
+<section class="card">
+  <div class="table-scroll"><table>
+    <thead><tr><th>Batch</th><th>Submitted</th><th class="num">Jobs</th><th class="num">Done</th>
+      <th class="num">At a gate</th><th class="num">Running</th><th class="num">Stopped</th>
+      <th class="num">Cost</th><th class="num">Per asset</th></tr></thead>
+    <tbody>
+    {% for item in listed %}
+    {% set b, p, c = item.batch, item.progress, item.cost %}
+      <tr>
+        <td><a href="{{ url_for('batches.batch_page', batch_id=b.id) }}">{{ b.name or "unnamed batch" }}</a></td>
+        <td>{{ when(b.created_at) }}</td>
+        <td class="num">{{ b.line_count }}</td>
+        <td class="num">{{ p.done }}</td>
+        <td class="num">{% if p.at_gate %}<strong>{{ p.at_gate }}</strong>{% else %}0{% endif %}</td>
+        <td class="num">{{ p.running }}</td>
+        <td class="num">{% if p.stopped %}<span class="error-text">{{ p.stopped }}</span>{% else %}0{% endif %}</td>
+        <td class="num">{{ c.total.total | usd }}{% if not c.total.known %}+{% endif %}</td>
+        <td class="num">{{ c.per_asset | usd }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% else %}
+<p class="empty">No batch has been submitted yet.</p>
+{% endif %}
+{% endblock %}

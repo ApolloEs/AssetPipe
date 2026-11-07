@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}New batch{% endblock %}
+
+{% block content %}
+<h1>New batch</h1>
+<p class="lead">Many prompts at once, sharing their settings. Each line becomes a job, checked like one submitted alone;
+  one invalid line refuses the whole batch and nothing is stored. <a href="{{ url_for('jobs.new_job') }}">One job instead</a>.</p>
+
+{% if errors %}
+<div class="flash flash-error" role="alert">
+  <p>The batch was not submitted:</p>
+  <ul>{% for error in errors %}<li>{{ error }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+
+<article class="card">
+  <form method="post" action="{{ url_for('batches.submit_batch') }}" enctype="multipart/form-data">
+    <input type="hidden" name="idempotency_key" value="{{ values.idempotency_key }}">
+
+    <label class="field">Name <span class="hint">optional, shown on the batch's page</span>
+      <input type="text" name="name" maxlength="200" value="{{ values.name or '' }}" placeholder="tavern props">
+    </label>
+
+    <label class="field">Prompts
+      <span class="hint">One per line, at most {{ max_lines }}. <span class="mono">0.25; a ceramic teapot</span> gives its own size
+        in metres; a line without one takes the default size below. Lines starting with <span class="mono">#</span> are skipped.</span>
+      <textarea name="text" rows="10" class="mono" placeholder="0.25; a ceramic teapot&#10;1.2; a wooden barrel&#10;a potted fern">{{ values.text or '' }}</textarea>
+    </label>
+
+    <label class="field">Or a CSV file
+      <span class="hint">A header row naming its columns: <span class="mono">prompt</span>, and optionally
+        <span class="mono">size</span>, <span class="mono">profile</span>, <span class="mono">seed</span>. A file replaces the lines above.</span>
+      <input type="file" name="csv" accept=".csv,text/csv">
+    </label>
+
+    {# Never defaulted: the system may suggest a mode, never apply one silently. #}
+    <fieldset class="mode">
+      <legend>Mode, for every line</legend>
+      <label><input type="radio" name="mode" value="single" required
+             {% if values.mode == 'single' %}checked{% endif %}> Single</label>
+      <label><input type="radio" name="mode" value="unspecified"
+             {% if values.mode == 'unspecified' %}checked{% endif %}> Let the gate decide</label>
+      <label class="unavailable"><input type="radio" name="mode" value="kit" disabled> Kit (not available yet)</label>
+    </fieldset>
+
+    <fieldset class="profiles">
+      <legend>Profile <span class="hint">a CSV row's own profile overrides it</span></legend>
+      <label class="profile-choice">
+        <input type="radio" name="profile" value="" {% if not values.profile %}checked{% endif %}>
+        <span><strong>Let the classifier suggest</strong></span>
+      </label>
+      {% for profile in profiles %}
+      <label class="profile-choice">
+        <input type="radio" name="profile" value="{{ profile.name }}"
+               {% if values.profile == profile.name %}checked{% endif %}>
+        <span><strong>{{ profile.name }}</strong> <span class="hint">{{ profile.description }}</span></span>
+      </label>
+      {% endfor %}
+    </fieldset>
+
+    <label class="field">Default size, metres
+      <span class="hint">For lines that do not give their own. Empty: every line must give one.</span>
+      <input type="number" name="declared_size_meters" min="0.01" step="0.01"
+             value="{{ values.declared_size_meters or '' }}">
+    </label>
+
+    {% if providers | length > 1 %}
+    {% set chosen_provider = values.provider or default_provider %}
+    <label class="field">Provider
+      <select name="provider">
+        {% for name in providers %}
+        <option value="{{ name }}" {% if chosen_provider == name %}selected{% endif %}>{{ name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+
+    {% if gate_modes | length > 1 %}
+    {% set chosen_mode = values.gate_mode or default_gate_mode %}
+    <label class="field">Gates
+      <span class="hint">suggest: the judge pre-selects and you confirm, one key per job in the review queue.
+        auto: the judge decides when confident and unflagged, and waits for you otherwise.</span>
+      <select name="gate_mode">
+        {% for mode in gate_modes %}
+        <option value="{{ mode }}" {% if chosen_mode == mode %}selected{% endif %}>{{ mode }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endif %}
+
+    <details class="advanced" {% if values.pipeline_type %}open{% endif %}>
+      <summary>Advanced</summary>
+      <label class="field">Resolution <span class="hint">TRELLIS.2's, for every line (decision 0010)</span>
+        <select name="pipeline_type">
+          <option value="">as each profile says</option>
+          {% for kind in pipeline_types %}
+          <option value="{{ kind }}" {% if values.pipeline_type == kind %}selected{% endif %}>{{ kind }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </details>
+
+    {% if gpu %}
+    <label><input type="checkbox" name="run_now" value="1" {% if values.run_now %}checked{% endif %}>
+      Start the GPU now <span class="hint">presses Run now; otherwise the batch counts toward GPU_BATCH_START like any prompts</span></label>
+    {% endif %}
+
+    <div class="actions">
+      <button class="primary">Submit batch</button>
+    </div>
+  </form>
+</article>
+{% endblock %}

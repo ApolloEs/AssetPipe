@@ -209,3 +209,10 @@ details.look-closer summary { cursor: pointer; color: var(--muted); }
 .judge-verdict { border-left: 3px solid var(--accent); padding: 4px 10px; margin: 8px 0; }
 .judge-verdict.waiting { border-left-color: var(--warn); }
 .judge-verdict.stale { opacity: 0.6; }
+
+/* The review queue (decision 0013) */
+.queue-bar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: baseline; padding: 10px 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.review-help { padding: 10px 14px; background: var(--surface); border: 1px dashed var(--line); border-radius: 8px; }
+.review-help p { margin: 6px 0 0; }
+kbd { font-family: var(--mono); font-size: 0.8em; padding: 0 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--bg); }
+a.tile[aria-disabled="true"] { pointer-events: none; opacity: .6; }

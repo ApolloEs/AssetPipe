@@ -21,6 +21,7 @@ from flask import Blueprint, abort, flash, redirect, render_template, request, u
 from sqlalchemy import Connection, text
 from werkzeug.wrappers import Response
 
+from assetpipe.batches import get_batch
 from assetpipe.cancel import ACTIVE, NotCancellable, cancel_job
 from assetpipe.costs.report import asset_costs, job_costs, session_costs
 from assetpipe.gpuhost.sessions import hold_since
@@ -156,6 +157,7 @@ def job(job_id: UUID) -> str:
             parts=parts,
             runs=_runs(conn, [part.id for part in parts]),
             tasks=_tasks(conn, job_id),
+            batch=get_batch(conn, job.batch_id) if job.batch_id else None,
         )
 
 

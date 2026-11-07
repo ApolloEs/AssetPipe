@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% from "_macros.html" import when, badge %}
+{% block title %}{{ batch.name or "Batch" }}{% endblock %}
+
+{% block head %}
+{% if progress.running %}
+{# Work is under way: look again shortly #}
+<meta http-equiv="refresh" content="30">
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<header class="card-head">
+  <h1>{{ batch.name or "Unnamed batch" }}</h1>
+  <p class="meta">
+    <span>{{ batch.line_count }} prompt(s)</span>
+    <span>submitted {{ when(batch.created_at) }}</span>
+    {% for name, value in batch.defaults | dictsort %}
+    <span>{{ name | replace('_', ' ') }}: <span class="mono">{{ value if value is string or value is number else value | tojson }}</span></span>
+    {% endfor %}
+    <span class="mono">{{ batch.id }}</span>
+  </p>
+</header>
+
+<div class="tiles">
+  <div class="tile"><span class="tile-value">{{ progress.done }}</span><span class="tile-label">cataloged</span></div>
+  <a class="tile" href="{{ url_for('gates.concept_gate', batch=batch.id, focus=1) if batch_waiting.concept else url_for('gates.asset_gate', batch=batch.id, focus=1) }}"
+     {% if not progress.at_gate %}aria-disabled="true"{% endif %}>
+    <span class="tile-value">{{ progress.at_gate }}</span><span class="tile-label">at a gate{% if progress.at_gate %}: review{% endif %}</span></a>
+  <div class="tile"><span class="tile-value">{{ progress.running }}</span><span class="tile-label">running</span></div>
+  <div class="tile {% if progress.stopped %}tile-bad{% endif %}"><span class="tile-value">{{ progress.stopped }}</span><span class="tile-label">stopped</span></div>
+</div>
+
+{% if batch_waiting.concept or batch_waiting.asset %}
+<p class="actions">
+  {% if batch_waiting.concept %}<a class="button" href="{{ url_for('gates.concept_gate', batch=batch.id, focus=1) }}">Review {{ batch_waiting.concept }} at the concept gate</a>{% endif %}
+  {% if batch_waiting.asset %}<a class="button" href="{{ url_for('gates.asset_gate', batch=batch.id, focus=1) }}">Review {{ batch_waiting.asset }} at the asset gate</a>{% endif %}
+</p>
+{% endif %}
+
+<section class="card" aria-labelledby="cost-h">
+  <h2 id="cost-h">Cost</h2>
+  {% set t = cost.total %}
+  <dl class="facts">
+    <div><dt>Total</dt><dd><strong>{{ t.total | usd }}</strong>{% if not t.known %} <span class="warn-text">incomplete: some spend has no price or no recorded GPU time</span>{% endif %}</dd></div>
+    <div><dt>Per asset</dt><dd>{% if cost.per_asset is not none %}<strong>{{ cost.per_asset | usd }}</strong> <span class="muted">over {{ cost.assets | length }} cataloged</span>{% else %}<span class="muted">no asset cataloged yet</span>{% endif %}</dd></div>
+    <div><dt>GPU time</dt><dd>{{ t.gpu_direct | usd }} <span class="muted">({{ t.gpu_seconds | thousands }} s)</span></dd></div>
+    <div><dt>GPU overhead</dt><dd>{{ t.overhead | usd }} <span class="muted">boot, idle and data, shared by GPU time with other jobs on the same rentals</span></dd></div>
+    <div><dt>API</dt><dd>{{ t.api | usd }} <span class="muted">classifier and judge</span></dd></div>
+    <div><dt>Rentals</dt><dd>{{ t.sessions | length }}</dd></div>
+  </dl>
+  <p class="hint">The total includes jobs that stopped without an asset, so per asset is what one shipped asset really cost.</p>
+</section>
+
+<section class="card" aria-labelledby="sheet-h">
+  <h2 id="sheet-h">Contact sheet</h2>
+  <ul class="catalog">
+    {% for row in sheet %}
+    {% set c = cost.assets.get(row.part_id) if row.part_id else none %}
+    <li class="asset-card">
+      {% if row.thumbnail_path %}
+      <a class="turntable" href="{{ url_for('catalog.job', job_id=row.job_id) }}"
+         style="background-image: url('{{ url_for('files', stored=row.thumbnail_path) }}')">
+        <span class="visually-hidden">{{ row.prompt }}: details</span>
+      </a>
+      {% endif %}
+      <div class="asset-body">
+        <h2><span class="muted">{{ row.line }}.</span> <a href="{{ url_for('catalog.job', job_id=row.job_id) }}">{{ row.prompt | truncate(70) }}</a></h2>
+        <p class="meta">
+          {{ badge(row.part_status or row.job_status) }}
+          {% if c %}<span>{{ c.total | usd }}{% if not c.known %}+{% endif %}</span>{% endif %}
+          {% if row.tris_after %}<span>{{ row.tris_after | thousands }} tris</span>{% endif %}
+          {% if row.warnings %}<span class="badge badge-attention" title="Warning clauses that failed">warnings: {{ row.warnings | join(', ') }}</span>{% endif %}
+          {% if row.refused %}<span class="badge badge-bad" title="Hard clauses that failed">refused: {{ row.refused | join(', ') }}</span>{% endif %}
+        </p>
+      </div>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="card" aria-labelledby="clauses-h">
+  <h2 id="clauses-h">Contract results by clause</h2>
+  <p class="lead">This batch's validate and optimize runs under contract version {{ contract_version }}.</p>
+  {% if clauses %}
+  <div class="table-scroll"><table class="numbers">
+    <thead><tr><th>Clause</th><th>Severity</th><th>Runs</th><th>Passed</th><th>Failed</th></tr></thead>
+    <tbody>
+    {% for c in clauses %}
+      <tr>
+        <td><span class="mono">{{ c.label }}</span> <span class="muted">{{ c.title }}</span></td>
+        <td>{{ c.severity }}</td><td>{{ c.runs }}</td><td>{{ c.passed }}</td>
+        <td>{% if c.failed %}<strong class="{{ 'error-text' if c.severity == 'hard' else 'warn-text' }}">{{ c.failed }}</strong>{% else %}0{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="empty">No part of this batch has been validated yet.</p>
+  {% endif %}
+</section>
+
+{% if judge.calls %}
+<section class="card" aria-labelledby="judge-h">
+  <h2 id="judge-h">Judge agreement in this batch</h2>
+  <p class="lead">On the rounds you decided after the judge answered. The dashboard counts every batch together; a rate is shown from {{ min_reported }} rounds.</p>
+  {% macro round_rate(rate) %}{% if rate.percent is not none %}<strong>{{ "%.0f" | format(rate.percent) }}%</strong> of {{ rate.n }}{% else %}{{ rate.hits }} of {{ rate.n }}{% endif %}{% endmacro %}
+  {% if judge.versions %}
+  <ul class="rates">
+    {% for version, gate, agreed, same in judge.versions %}
+    <li><span class="mono">{{ version }}</span>, {{ gate }} gate: accept or not {{ round_rate(agreed) }}{% if same %}; same image {{ round_rate(same) }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">You have not decided a round the judge answered yet.</p>
+  {% endif %}
+  <p class="meta">
+    {% for outcome, n in judge.outcomes | dictsort %}<span>{{ outcome | replace('_', ' ') }}: {{ n }}</span>{% endfor %}
+    <span>spend: ${{ "%.4f" | format(judge.spend) }} over {{ judge.calls }} calls</span>
+  </p>
+</section>
+{% endif %}
+{% endblock %}

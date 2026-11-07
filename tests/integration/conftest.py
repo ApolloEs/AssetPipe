@@ -38,6 +38,7 @@ TABLES = (
     "tasks",
     "part_jobs",
     "jobs",
+    "batches",
     "workers",
     "gpu_sessions",
 )

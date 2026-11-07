@@ -7,16 +7,26 @@ reads its form into a decision, runs it in one transaction, and flashes what
 happened.
 
 decided_by is "user": one person uses the system and there are no accounts.
+
+The review queue (decision 0013): ?batch=<id> shows only that batch's jobs,
+?focus=1 shows one at a time, oldest first, and ?at=<id> picks which. After a
+decision the page returns to the item that came next when it was shown: the
+decided one has left the gate, so the queue moves on with no cursor stored.
+static/review.js adds the keyboard.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
 from uuid import UUID
 
 from flask import Blueprint, abort, flash, redirect, render_template, request, url_for
 from sqlalchemy import Connection, Row, text
 from werkzeug.wrappers import Response
 
+from assetpipe.batches import get_batch
 from assetpipe.contract.profile import list_profiles
 from assetpipe.gates.service import (
     CONCEPT_COLUMNS,
@@ -44,6 +54,73 @@ def gates() -> Gates:
 
 def can_edit(provider_name: str) -> bool:
     return gates().can_edit(provider_name)
+
+
+# --- the review queue -------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Queue:
+    """Which of a gate's waiting items the page shows, and the links around them."""
+
+    batch: Row | None  # the batch filter, if any
+    focus: bool  # one at a time
+    total: int  # waiting, within the filter
+    position: int | None = None  # 1-based, when focused
+    current: UUID | None = None
+    previous: UUID | None = None
+    next: UUID | None = None
+
+
+def place(ids: Sequence[UUID], at: UUID | None) -> int:
+    """The index to show: `at` while it still waits, else the oldest (0)."""
+    return ids.index(at) if at in ids else 0
+
+
+def focus_on(ids: Sequence[UUID], at: UUID | None) -> tuple[int, UUID, UUID]:
+    """(index shown, previous, next) in a queue that wraps around. ids must not be empty."""
+    i = place(ids, at)
+    return i, ids[i - 1], ids[(i + 1) % len(ids)]
+
+
+def _uuid_arg(name: str) -> UUID | None:
+    try:
+        return UUID(request.args.get(name, ""))
+    except ValueError:
+        return None
+
+
+def _queue(conn: Connection, items: list[Any]) -> tuple[Queue, list[Any]]:
+    """The queue from the request's arguments, and the items to show."""
+    batch_id = _uuid_arg("batch")
+    batch = get_batch(conn, batch_id) if batch_id else None
+    focus = request.args.get("focus") == "1"
+    if not focus or not items:
+        return Queue(batch, focus, len(items)), items
+    ids = [item.id for item in items]
+    i, previous, following = focus_on(ids, _uuid_arg("at"))
+    return Queue(batch, True, len(items), i + 1, ids[i], previous, following), [items[i]]
+
+
+def queue_url(endpoint: str, queue: Queue, at: UUID | None = None) -> str:
+    """The gate's URL with the queue's filter and focus kept."""
+    args: dict[str, Any] = {}
+    if queue.batch is not None:
+        args["batch"] = queue.batch.id
+    if queue.focus:
+        args["focus"] = 1
+        if at is not None:
+            args["at"] = at
+    return url_for(endpoint, **args)
+
+
+def _back(endpoint: str, field: str = "next") -> Response:
+    """After a POST: to the queue page the form named (`next`: the item after this one,
+    `here`: this one, for what keeps it at the gate), or the gate's plain page."""
+    back = request.form.get(field) or ""
+    if not back.startswith(url_for(endpoint)) or back.startswith("//"):
+        back = url_for(endpoint)
+    return redirect(back, 303)
 
 
 # --- concept gate -----------------------------------------------------------------
@@ -97,10 +174,16 @@ def concept_gate() -> str:
             text(
                 f"""
                 SELECT {CONCEPT_COLUMNS} FROM jobs WHERE status = 'CONCEPT_REVIEW'
-                ORDER BY created_at
+                  AND (CAST(:batch AS uuid) IS NULL OR batch_id = :batch)
+                -- a batch's jobs share one created_at (one transaction): its line order next
+                ORDER BY created_at,
+                         CASE WHEN batch_id IS NOT NULL THEN CAST(split_part(idempotency_key, ':', -1) AS integer) END,
+                         id
                 """
-            )
+            ),
+            {"batch": _uuid_arg("batch")},
         ).all()
+        queue, jobs = _queue(conn, jobs)
         last = {job.id: _last_decision(conn, job.id) for job in jobs}
         pending = {job.id: _views_pending(conn, job.id) for job in jobs}
         verdicts = {job.id: _verdict(conn, job_id=job.id, round_key=concept_round_key(job.concept_paths))
@@ -114,6 +197,8 @@ def concept_gate() -> str:
         can_edit=can_edit,
         profiles=list_profiles(svc.settings.profiles_dir),
         preselected=preselected,
+        queue=queue,
+        queue_url=lambda at=None: queue_url("gates.concept_gate", queue, at),
     )
 
 
@@ -129,7 +214,7 @@ def concept_views(job_id: UUID) -> Response:
         flash(str(exc), "error")
     else:
         flash("drawing the other views: back, side and top (about a minute once the GPU is up)", "ok")
-    return redirect(url_for("gates.concept_gate"), 303)
+    return _back("gates.concept_gate", "here")
 
 
 @bp.post("/concept/<uuid:job_id>")
@@ -151,9 +236,9 @@ def decide_concept(job_id: UUID) -> Response:
         abort(404)
     except Refused as exc:
         flash(str(exc), "error")
-    else:
-        flash(note or f"{decision.decision}: recorded", "ok")
-    return redirect(url_for("gates.concept_gate"), 303)
+        return _back("gates.concept_gate", "here")  # still waiting: stay on it
+    flash(note or f"{decision.decision}: recorded", "ok")
+    return _back("gates.concept_gate")
 
 
 # --- asset gate -------------------------------------------------------------------
@@ -171,14 +256,20 @@ def asset_gate() -> str:
                        j.concept_paths, j.concept_views
                 FROM part_jobs p JOIN jobs j ON j.id = p.job_id
                 WHERE p.status = 'ASSET_REVIEW'
-                ORDER BY p.updated_at
+                  AND (CAST(:batch AS uuid) IS NULL OR j.batch_id = :batch)
+                ORDER BY p.updated_at,
+                         CASE WHEN j.batch_id IS NOT NULL THEN CAST(split_part(j.idempotency_key, ':', -1) AS integer) END,
+                         p.id
                 """
-            )
+            ),
+            {"batch": _uuid_arg("batch")},
         ).all()
+        queue, parts = _queue(conn, parts)
         verdicts = {part.id: _verdict(conn, part_id=part.id, round_key=part.raw_mesh_path) for part in parts}
     return render_template(
         "gates/asset.html", parts=parts, up_choices=UP_CHOICES, images_of=images_of_round,
         pipeline_types=PIPELINE_TYPES, can_edit=can_edit, verdicts=verdicts, preview_views=PREVIEW_VIEWS,
+        queue=queue, queue_url=lambda at=None: queue_url("gates.asset_gate", queue, at),
     )
 
 
@@ -201,6 +292,6 @@ def decide_asset(part_id: UUID) -> Response:
         abort(404)
     except Refused as exc:
         flash(str(exc), "error")
-    else:
-        flash(f"{decision.decision}: recorded", "ok")
-    return redirect(url_for("gates.asset_gate"), 303)
+        return _back("gates.asset_gate", "here")  # still waiting: stay on it
+    flash(f"{decision.decision}: recorded", "ok")
+    return _back("gates.asset_gate")

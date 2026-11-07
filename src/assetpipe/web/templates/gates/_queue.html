@@ -1,0 +1,42 @@
+{# The review queue around a gate's items (decision 0013): the batch filter, one at a time, and the keys. #}
+
+{% macro queue_bar(queue, queue_url, endpoint, keys) -%}
+<nav class="queue-bar" aria-label="Review queue">
+  <span>
+    {% if queue.batch %}Batch <a href="{{ url_for('batches.batch_page', batch_id=queue.batch.id) }}">{{ queue.batch.name or "unnamed" }}</a>:
+    {% endif %}<strong>{{ queue.total }}</strong> waiting
+    {% if queue.batch %}<a class="hint" href="{{ url_for(endpoint, focus=1) if queue.focus else url_for(endpoint) }}">every batch</a>{% endif %}
+  </span>
+  {% if queue.focus %}
+    {% if queue.total %}
+    <span>{{ queue.position }} of {{ queue.total }}</span>
+    {% if queue.total > 1 %}
+    <a href="{{ queue_url(queue.previous) }}" data-key="p">← previous <kbd>p</kbd></a>
+    <a href="{{ queue_url(queue.next) }}" data-key="n">skip <kbd>n</kbd> →</a>
+    {% endif %}
+    {% endif %}
+    <a class="hint" href="{{ url_for(endpoint, batch=queue.batch.id) if queue.batch else url_for(endpoint) }}">show all</a>
+    <button type="button" class="small" data-key="?" aria-expanded="false" aria-controls="review-help">keys <kbd>?</kbd></button>
+  {% elif queue.total %}
+    <a class="button" href="{{ url_for(endpoint, batch=queue.batch.id, focus=1) if queue.batch else url_for(endpoint, focus=1) }}">One at a time, with keys</a>
+  {% endif %}
+</nav>
+{% if queue.focus %}
+<div id="review-help" class="review-help" hidden>
+  <dl class="detail">
+    {% for key, what in keys %}<div><dt><kbd>{{ key }}</kbd></dt><dd>{{ what }}</dd></div>{% endfor %}
+    <div><dt><kbd>n</kbd> / <kbd>p</kbd></dt><dd>skip / previous</dd></div>
+    <div><dt><kbd>Ctrl</kbd>+<kbd>Enter</kbd></dt><dd>in the reason: send the decision its key started</dd></div>
+    <div><dt><kbd>Esc</kbd></dt><dd>leave a text field</dd></div>
+  </dl>
+  <p class="hint">Kill and reject have no key.</p>
+</div>
+<script src="{{ url_for('static', filename='review.js') }}" defer></script>
+{% endif %}
+{%- endmacro %}
+
+{# Where the form returns after a decision: the item that came next (the decided one leaves the gate). #}
+{% macro back_fields(queue, queue_url, current) -%}
+<input type="hidden" name="next" value="{{ queue_url(queue.next if queue.focus and queue.next != current else none) }}">
+<input type="hidden" name="here" value="{{ queue_url(current) }}">
+{%- endmacro %}

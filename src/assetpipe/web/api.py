@@ -53,7 +53,7 @@ COMPARED = ("prompt", "requested_mode", "requested_profile", "declared_size_mete
 JOB_COLUMNS = """
     id, status, prompt, requested_mode, suggested_mode, confirmed_mode,
     requested_profile, suggested_profile, profile, classifier_status,
-    declared_size_meters, provider, seed, generation, gate_mode, created_at, updated_at
+    declared_size_meters, provider, seed, generation, gate_mode, batch_id, created_at, updated_at
 """
 
 
@@ -174,6 +174,7 @@ def job_json(row: Row) -> dict[str, Any]:
         "seed": row.seed,
         "generation": row.generation,
         "gate_mode": row.gate_mode,
+        "batch_id": None if row.batch_id is None else str(row.batch_id),
         "created_at": row.created_at.isoformat(),
         "updated_at": row.updated_at.isoformat(),
         "links": {"self": url_for("api.get_job", job_id=row.id)},
@@ -191,45 +192,54 @@ def _same_request(existing: Row, job: dict[str, Any], seed_sent: bool) -> bool:
 Submitted = Literal["created", "retry", "conflict"]
 
 
-def submit_job(engine: Engine, job: dict[str, Any]) -> tuple[Row, Submitted]:
-    """Store a validated job and queue its first tasks, idempotent on its key.
+def insert_job(conn: Connection, job: dict[str, Any]) -> tuple[Row, Submitted]:
+    """Store a validated job and queue its first tasks, inside the caller's transaction.
 
-    The one way a job is created, for the JSON API and the browser form alike.
-    created: a new job. retry: the key's job, the same request again.
-    conflict: the key was already used for a different request; nothing written.
+    Idempotent on its key. created: a new job. retry: the key's job, the same
+    request again. conflict: the key was already used for a different request;
+    nothing written. A batch calls this once per line in one transaction.
     """
     job = dict(job)
     seed_sent = "seed" in job
     job.setdefault("seed", secrets.randbelow(2**31))
     job.setdefault("generation", None)
     job.setdefault("gate_mode", "manual")
+    job.setdefault("batch_id", None)
 
-    with engine.begin() as conn:
-        # ON CONFLICT: a concurrent duplicate waits for the first insert to commit
-        # then inserts nothing, the SELECT below then finds that job
-        new_id = conn.execute(
-            text(
-                """
-                INSERT INTO jobs (idempotency_key, prompt, requested_profile, declared_size_meters,
-                                    provider, seed, requested_mode, generation, gate_mode)
-                VALUES (:idempotency_key, :prompt, :requested_profile, :declared_size_meters,
-                        :provider, :seed, :requested_mode, CAST(:generation_json AS jsonb), :gate_mode)
-                ON CONFLICT (idempotency_key) DO NOTHING
-                RETURNING id
-                """
-            ),
-            {**job, "generation_json": None if job["generation"] is None else json.dumps(job["generation"])},
-        ).scalar_one_or_none()
+    # ON CONFLICT: a concurrent duplicate waits for the first insert to commit
+    # then inserts nothing, the SELECT below then finds that job
+    new_id = conn.execute(
+        text(
+            """
+            INSERT INTO jobs (idempotency_key, prompt, requested_profile, declared_size_meters,
+                                provider, seed, requested_mode, generation, gate_mode, batch_id)
+            VALUES (:idempotency_key, :prompt, :requested_profile, :declared_size_meters,
+                    :provider, :seed, :requested_mode, CAST(:generation_json AS jsonb), :gate_mode, :batch_id)
+            ON CONFLICT (idempotency_key) DO NOTHING
+            RETURNING id
+            """
+        ),
+        {**job, "generation_json": None if job["generation"] is None else json.dumps(job["generation"])},
+    ).scalar_one_or_none()
 
-        if new_id is not None:
-            # In parallel: the suggestion is usually ready before the candidates
-            enqueue(conn, NewTask("concept", new_id))
-            enqueue(conn, NewTask("classify", new_id))
-        row = _find_by_key(conn, job["idempotency_key"])
+    if new_id is not None:
+        # In parallel: the suggestion is usually ready before the candidates
+        enqueue(conn, NewTask("concept", new_id))
+        enqueue(conn, NewTask("classify", new_id))
+    row = _find_by_key(conn, job["idempotency_key"])
 
     if new_id is not None:
         return row, "created"
     return row, "retry" if _same_request(row, job, seed_sent) else "conflict"
+
+
+def submit_job(engine: Engine, job: dict[str, Any]) -> tuple[Row, Submitted]:
+    """Store a validated job and queue its first tasks, in a transaction of its own.
+
+    The one way a single job is created, for the JSON API and the browser form alike.
+    """
+    with engine.begin() as conn:
+        return insert_job(conn, job)
 
 
 @bp.post("")

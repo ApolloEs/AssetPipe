@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import verdict %}
+{% from "gates/_queue.html" import queue_bar, back_fields %}
 {% block title %}Asset gate{% endblock %}
 
 {% block head %}
@@ -10,6 +11,8 @@
 <h1>Asset gate</h1>
 <p class="lead">The raw mesh exactly as the generator returned it: unscaled, unrepaired. Judge the shape, not the conventions; normalize fixes those.
   Turn it around: what the image hid is guessed.</p>
+{{ queue_bar(queue, queue_url, 'gates.asset_gate', [('a', 'accept'), ('r', 'regenerate: give a reason, then Ctrl+Enter'),
+   ('b', 'back to the concept gate: give a reason, then Ctrl+Enter')]) }}
 
 {% for part in parts %}
 {% set images = images_of(part) %}
@@ -44,7 +47,8 @@
   {% endif %}
   {{ verdict(verdicts[part.id], part.gate_mode) }}
 
-  <form method="post" action="{{ url_for('gates.decide_asset', part_id=part.id) }}">
+  <form method="post" action="{{ url_for('gates.decide_asset', part_id=part.id) }}" data-review>
+    {{ back_fields(queue, queue_url, part.id) }}
     <fieldset class="up">
       <legend>Which way is up in this mesh?
         {% if part.raw_up_axis %}
@@ -105,6 +109,6 @@
   </form>
 </article>
 {% else %}
-<p class="empty">No assets are waiting at the asset gate.</p>
+<p class="empty">No assets are waiting at the asset gate{% if queue.batch %} in this batch{% endif %}.</p>
 {% endfor %}
 {% endblock %}

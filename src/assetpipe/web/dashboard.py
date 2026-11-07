@@ -16,10 +16,12 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 from flask import Blueprint, render_template
 from sqlalchemy import Connection, text
 
+from assetpipe import batches
 from assetpipe.contract import CONTRACT_VERSION
 from assetpipe.costs.report import charged_today, cost_by_day, cost_by_stage, session_costs
 from assetpipe.gpuhost.sessions import fast_path_stats, hold_since, open_session, read_demand
@@ -33,6 +35,7 @@ STAGES = ("concept", "views", "mesh", "normalize", "validate", "optimize", "cata
 RECENT_JOBS = 50
 RECENT_DEAD = 20
 RECENT_SESSIONS = 15
+RECENT_BATCHES = 5
 # Below this many jobs a rate is noise: show the count, withhold the percentage.
 MIN_REPORTED = 30
 
@@ -69,6 +72,7 @@ def dashboard() -> str:
             "classifier": _classifier(conn),
             "judge": _judge(conn),
             "recent_jobs": _recent_jobs(conn),
+            "recent_batches": _recent_batches(conn),
             "cost": _cost(conn),
             "gpu": _gpu(conn, svc.settings) if svc.settings.gpu_manager_url else None,
         }
@@ -202,26 +206,30 @@ def _dead_tasks(conn: Connection) -> list[Any]:
     ).all()
 
 
-def _clause_results(conn: Connection) -> list[dict[str, Any]]:
+def _clause_results(conn: Connection, batch_id: UUID | None = None) -> list[dict[str, Any]]:
     """Runs and passes per clause and severity, under the current contract only.
 
     Severity is part of the key: a clause a profile relaxes is recorded as a
     warning for that profile and stays hard for the others. So is whether the
     level judged was LOD0 or one after it, so a clause that fails only on the
     cheaper levels of the LOD chain shows on its own row (decision 0011).
+
+    batch_id: only that batch's jobs (the batch page).
     """
     rows = conn.execute(
         text(
             """
-            SELECT clause, severity, lod > 0 AS lower_levels, max(detail->>'title') AS title,
-                   count(*) AS runs, count(*) FILTER (WHERE passed) AS passed
-            FROM validation_results
-            WHERE contract_version = :version
-            GROUP BY clause, severity, lod > 0
-            ORDER BY clause, lod > 0, severity
+            SELECT v.clause, v.severity, v.lod > 0 AS lower_levels, max(v.detail->>'title') AS title,
+                   count(*) AS runs, count(*) FILTER (WHERE v.passed) AS passed
+            FROM validation_results v
+            WHERE v.contract_version = :version
+              AND (CAST(:batch AS uuid) IS NULL OR v.part_job_id IN (
+                    SELECT p.id FROM part_jobs p JOIN jobs j ON j.id = p.job_id WHERE j.batch_id = :batch))
+            GROUP BY v.clause, v.severity, v.lod > 0
+            ORDER BY v.clause, v.lod > 0, v.severity
             """
         ),
-        {"version": CONTRACT_VERSION},
+        {"version": CONTRACT_VERSION, "batch": batch_id},
     ).mappings().all()
     return [
         {**row, "failed": row["runs"] - row["passed"],
@@ -230,7 +238,7 @@ def _clause_results(conn: Connection) -> list[dict[str, Any]]:
     ]
 
 
-def _judge(conn: Connection) -> dict[str, Any]:
+def _judge(conn: Connection, batch_id: UUID | None = None) -> dict[str, Any]:
     """The judge per version and gate (decision 0012): how often you decided as it
     judged, on the rounds you decided yourself after it answered (suggest mode,
     or auto when it waited for you); and what it decided alone, and its spend.
@@ -240,7 +248,11 @@ def _judge(conn: Connection) -> dict[str, Any]:
     Accept or not: its accept against yours (its edit and regenerate, and your
     edit, regenerate, back, kill or reject, all mean "not as it is"). Same pick:
     when both accepted at the concept gate, the same image.
+
+    batch_id: only that batch's jobs (the batch page).
     """
+    batch = {"batch": batch_id}
+    in_batch = "(CAST(:batch AS uuid) IS NULL OR job_id IN (SELECT id FROM jobs WHERE batch_id = :batch))"
     by_version = conn.execute(
         text(
             """
@@ -258,13 +270,17 @@ def _judge(conn: Connection) -> dict[str, Any]:
                 ORDER BY d.decided_at LIMIT 1
             ) d ON true
             WHERE g.status = 'ok' AND g.outcome IN ('suggested', 'waiting', 'stale') AND d.decided_by = 'user'
+              AND (CAST(:batch AS uuid) IS NULL OR g.job_id IN (SELECT id FROM jobs WHERE batch_id = :batch))
             GROUP BY g.version, g.gate
             ORDER BY g.version, g.gate
             """
-        )
+        ),
+        batch,
     ).all()
-    outcomes = dict(conn.execute(text("SELECT outcome, count(*) FROM judgements GROUP BY 1")).all())
-    spend = conn.execute(text("SELECT coalesce(sum(cost_usd), 0), count(*) FROM judgements")).one()
+    outcomes = dict(conn.execute(
+        text(f"SELECT outcome, count(*) FROM judgements WHERE {in_batch} GROUP BY 1"), batch).all())
+    spend = conn.execute(
+        text(f"SELECT coalesce(sum(cost_usd), 0), count(*) FROM judgements WHERE {in_batch}"), batch).one()
     return {
         "versions": [
             (row.version, row.gate, Rate(row.agreed, row.n),
@@ -343,6 +359,17 @@ def _recent_jobs(conn: Connection) -> list[Any]:
         ),
         {"limit": RECENT_JOBS},
     ).all()
+
+
+def _recent_batches(conn: Connection) -> list[dict[str, Any]]:
+    """The newest batches with their progress and cost (decision 0013)."""
+    rows = batches.recent_batches(conn, RECENT_BATCHES)
+    jobs = batches.jobs_by_batch(conn, [b.id for b in rows])
+    return [
+        {"batch": b, "progress": batches.progress(jobs[b.id]),
+         "cost": batches.batch_cost(conn, [j.id for j in jobs[b.id]])}
+        for b in rows
+    ]
 
 
 def _cost(conn: Connection) -> dict[str, Any]:

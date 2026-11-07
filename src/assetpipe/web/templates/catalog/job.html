@@ -14,7 +14,8 @@
 {% block content %}
 <header class="card-head">
   <h1>{{ job.prompt }}</h1>
-  <p class="meta">{{ badge(job.status) }} <span class="mono">{{ job.id }}</span></p>
+  <p class="meta">{{ badge(job.status) }} <span class="mono">{{ job.id }}</span>
+    {% if batch %}<span>line {{ job.idempotency_key.rsplit(":", 1)[-1] }} of batch <a href="{{ url_for('batches.batch_page', batch_id=batch.id) }}">{{ batch.name or "unnamed" }}</a></span>{% endif %}</p>
   {% if job.cancelled_at %}
   <p class="flash flash-error">Cancelled {{ when(job.cancelled_at) }}{% if job.cancel_reason %}: {{ job.cancel_reason }}{% endif %}</p>
   {% endif %}

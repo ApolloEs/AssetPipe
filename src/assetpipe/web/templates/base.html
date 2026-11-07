@@ -13,10 +13,11 @@
     <a class="brand" href="{{ url_for('index') }}">Assetpipe</a>
     <nav>
       <a class="new-job" href="{{ url_for('jobs.new_job') }}"
-         {% if request.endpoint in ('jobs.new_job', 'jobs.submit_new_job') %}aria-current="page"{% endif %}>New job</a>
+         {% if request.endpoint in ('jobs.new_job', 'jobs.submit_new_job', 'batches.new_batch', 'batches.submit_batch') %}aria-current="page"{% endif %}>New job</a>
       {% for endpoint, label, count in [
            ('dashboard.dashboard', 'Dashboard', None),
            ('catalog.catalog', 'Catalog', None),
+           ('batches.index', 'Batches', None),
            ('gates.concept_gate', 'Concept gate', waiting.concept),
            ('gates.asset_gate', 'Asset gate', waiting.asset),
            ('studies.index', 'Studies', None),

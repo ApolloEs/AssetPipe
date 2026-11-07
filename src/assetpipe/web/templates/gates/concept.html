@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import when, verdict %}
+{% from "gates/_queue.html" import queue_bar, back_fields %}
 {% block title %}Concept gate{% endblock %}
 
 {% block head %}
@@ -13,6 +14,8 @@
 <h1>Concept gate</h1>
 <p class="lead">Pick the image a mesh should be made from, confirm the mode and the profile, or send the job back.
   The mesh is built from this one image: what it hides (a leg behind the body) is guessed, so check every part shows.</p>
+{{ queue_bar(queue, queue_url, 'gates.concept_gate', [('1–4', 'pick a candidate'), ('a', 'accept'),
+   ('e', 'edit the chosen image: type, then Ctrl+Enter'), ('r', 'regenerate: give a reason, then Ctrl+Enter')]) }}
 
 {% for job in jobs %}
 {% set mode_pick = preselected(job.requested_mode, job.suggested_mode) %}
@@ -41,7 +44,8 @@
     {% endif %}
   </header>
 
-  <form method="post" action="{{ url_for('gates.decide_concept', job_id=job.id) }}">
+  <form method="post" action="{{ url_for('gates.decide_concept', job_id=job.id) }}" data-review>
+    {{ back_fields(queue, queue_url, job.id) }}
     <fieldset class="candidates">
       <legend>Candidates</legend>
       {% for candidate in job.concept_paths or [] %}
@@ -131,6 +135,6 @@
   </form>
 </article>
 {% else %}
-<p class="empty">No jobs are waiting at the concept gate.</p>
+<p class="empty">No jobs are waiting at the concept gate{% if queue.batch %} in this batch{% endif %}.</p>
 {% endfor %}
 {% endblock %}
