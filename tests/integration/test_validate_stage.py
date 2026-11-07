@@ -194,6 +194,25 @@ def test_an_unknown_output_licence_fails_provenance(
     assert status(engine, "part_jobs", part_job_id) == "QUARANTINED"
 
 
+@pytest.mark.parametrize(("licence", "passed"), [("CC-BY-4.0", True), ("NOASSERTION", False)])
+def test_your_own_images_licence_is_part_of_provenance(
+    engine: Engine, validator_settings: Settings, fake_fixture_provider, job_id: UUID, task_id: UUID,
+    licence: str, passed: bool,
+) -> None:
+    """Decision 0015: an unknown licence on the uploaded image fails F1."""
+    source = {"path": "uploads/ab/ab.png", "sha256": "ab", "origin": "licensed", "licence": licence,
+              "attribution": "A. Painter"}
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE jobs SET source_image = CAST(:s AS jsonb) WHERE id = :id"),
+                     {"s": json.dumps(source), "id": job_id})
+
+    run(engine, validator_settings, {"fixture": fake_fixture_provider})
+
+    f1 = results(engine, task_id)["F1"]
+    assert f1.passed is passed and f1.detail["source_licence"] == licence
+    assert ("source_image_licence" in f1.detail["missing"]) is not passed
+
+
 def test_a_part_stopped_meanwhile_is_not_judged(
     engine: Engine, validator_settings: Settings, fake_fixture_provider, part_job_id: UUID,
     task_id: UUID,

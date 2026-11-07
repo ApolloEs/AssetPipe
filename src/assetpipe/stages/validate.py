@@ -46,7 +46,7 @@ def make_validate_stage(providers: Mapping[str, Provider]) -> Stage:
                     """
                     SELECT p.status, p.normalized_glb_path, p.normalized_lods, p.raw_up_axis, p.raw_front,
                            j.declared_size_meters, j.profile, j.confirmed_mode,
-                           j.prompt, j.seed, j.provider, j.provider_model_version,
+                           j.prompt, j.seed, j.provider, j.provider_model_version, j.source_image,
                            EXISTS (SELECT 1 FROM gate_decisions d
                                    WHERE d.job_id = j.id AND d.gate = 'concept'
                                      AND d.decision = 'accept') AS concept_accepted,
@@ -102,6 +102,7 @@ def make_validate_stage(providers: Mapping[str, Provider]) -> Stage:
                     output_licence=provider.capabilities().output_licence if provider else None,
                     concept_accepted=row.concept_accepted,
                     asset_accepted=row.asset_accepted,
+                    source_licence=None if row.source_image is None else row.source_image.get("licence") or "",
                 )
             )
         )

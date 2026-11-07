@@ -21,9 +21,22 @@ class Provenance:
     output_licence: str | None
     concept_accepted: bool
     asset_accepted: bool
+    # A job from your own image (decision 0015): the licence you declared for
+    # it, "" when none was. None: the concepts were generated.
+    source_licence: str | None = None
+
+
+UNKNOWN_LICENCE = "NOASSERTION"  # SPDX's "no licence can be stated"
 
 
 def f1_provenance_complete(provenance: Provenance) -> ClauseResult:
+    """Everything needed to say where an asset came from, and under what terms.
+
+    For an asset made from your own image, that includes the image's licence:
+    NOASSERTION (unknown) counts as missing, since nothing made from it can be
+    shown to be shippable.
+    """
+    uploaded = provenance.source_licence is not None
     missing = [
         name
         for name, present in (
@@ -34,10 +47,11 @@ def f1_provenance_complete(provenance: Provenance) -> ClauseResult:
             ("output_licence", bool(provenance.output_licence)),
             ("concept_gate_accept", provenance.concept_accepted),
             ("asset_gate_accept", provenance.asset_accepted),
+            ("source_image_licence", not uploaded or provenance.source_licence not in ("", UNKNOWN_LICENCE)),
         )
         if not present
     ]
-    return ClauseResult(
-        "F1", "provenance complete", HARD, not missing,
-        {"missing": missing, "output_licence": provenance.output_licence},
-    )
+    measured = {"missing": missing, "output_licence": provenance.output_licence}
+    if uploaded:
+        measured["source_licence"] = provenance.source_licence
+    return ClauseResult("F1", "provenance complete", HARD, not missing, measured)

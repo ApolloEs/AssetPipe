@@ -24,7 +24,8 @@ from assetpipe.contract.report import HARD, WARNING, ClauseResult
 # 4: D4 (LOD chain) added; every level of the chain judged by the mesh clauses.
 # 5: A1 judges a grip origin; A1g (grip found, a warning) and A3 (front
 #    recorded, for profiles with a front) added (decision 0014).
-CONTRACT_VERSION = "5"
+# 6: F1 requires a known licence for an asset made from your own image (decision 0015).
+CONTRACT_VERSION = "6"
 
 # A level of the chain is not placed: it keeps LOD0's origin and scale, which
 # these judge on LOD0. D4 checks instead that each level stays where LOD0 is.

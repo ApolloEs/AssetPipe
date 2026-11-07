@@ -138,6 +138,13 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
             ).rowcount
             if stored:  # the four views for the gate (and its judge), rendered on the CPU
                 enqueue(conn, NewTask("preview", ctx.lease.job_id, ctx.lease.part_job_id))
+                # A job from your own image drew no concepts, the only other
+                # place the version is written; F1 requires one (decision 0015)
+                conn.execute(
+                    text("UPDATE jobs SET provider_model_version = :version "
+                         "WHERE id = :id AND provider_model_version IS NULL"),
+                    {"version": provider.model_version, "id": ctx.lease.job_id},
+                )
             record_gpu_seconds(
                 conn, job_id=ctx.lease.job_id, part_job_id=ctx.lease.part_job_id,
                 task_id=ctx.lease.task_id, provider=part.provider, seconds=raw.gpu_seconds,

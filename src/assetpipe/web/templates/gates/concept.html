@@ -14,7 +14,7 @@
 <h1>Concept gate</h1>
 <p class="lead">Pick the image a mesh should be made from, confirm the mode and the profile, or send the job back.
   The mesh is built from this one image: what it hides (a leg behind the body) is guessed, so check every part shows.</p>
-{{ queue_bar(queue, queue_url, 'gates.concept_gate', [('1–4', 'pick a candidate'), ('a', 'accept'),
+{{ queue_bar(queue, queue_url, 'gates.concept_gate', [('1–9', 'pick a candidate'), ('a', 'accept'),
    ('e', 'edit the chosen image: type, then Ctrl+Enter'), ('r', 'regenerate: give a reason, then Ctrl+Enter')]) }}
 
 {% for job in jobs %}
@@ -24,6 +24,7 @@
 {% set d = last[job.id] %}
 {% set v = verdicts[job.id] %}
 {% set judged = v.chosen if v and v.status == "ok" and v.decision in ("accept", "edit") else none %}
+{% set src = job.source_image %}
 <article class="card">
   <header class="card-head">
     <h2>{{ job.prompt }}</h2>
@@ -32,6 +33,11 @@
       <span>requested: {{ job.requested_mode }}, {{ job.requested_profile or "no profile" }}</span>
       <span class="mono">{{ job.id }}</span>
     </p>
+    {% if src %}
+    <p class="history">From your own image{% if src.filename %} <span class="mono">{{ src.filename }}</span>{% endif %}:
+      {{ origins.get(src.origin, src.origin) }}, licence <span class="mono">{{ src.licence }}</span>{% if src.attribution %}, by {{ src.attribution }}{% endif %}.
+      {% if src.licence == unknown_licence %}<strong>Its licence is unknown: the contract's F1 will quarantine the asset.</strong>{% endif %}</p>
+    {% endif %}
     {% if d %}
     <p class="history">This round follows
       {% if d.subject.edit %}an edit of {% if d.subject.edit['from'] %}<a href="{{ url_for('files', stored=d.subject.edit['from']) }}">an earlier image</a>{% endif %}:
@@ -55,7 +61,8 @@
         <label class="candidate">
           <input type="radio" name="chosen" value="{{ i }}" {% if judged == candidate.path %}checked{% endif %}>
           <img src="{{ url_for('files', stored=candidate.path) }}" alt="Candidate {{ loop.index }}">
-          <span class="mono">seed {{ candidate.seed }}</span>
+          {% if candidate.source == "upload" %}<span class="tag">your image</span>
+          {% else %}<span class="mono">seed {{ candidate.seed }}</span>{% if candidate.derived_from %} <span class="tag">edited from your image</span>{% endif %}{% endif %}
           {% if v and v.scores and candidate.path in v.scores %}<span class="tag">judge {{ "%g" | format(v.scores[candidate.path]) }}/10</span>{% endif %}
         </label>
         {% if views %}
@@ -114,22 +121,29 @@
     </fieldset>
 
     {% if editing %}
-    <label class="field">Edit the chosen image <span class="hint">what to change, e.g. "all eight legs clearly visible, spread out"; four new candidates are redrawn from it</span>
+    <label class="field">Edit the chosen image <span class="hint">what to change, e.g. "all eight legs clearly visible, spread out"; new candidates are redrawn from it{% if src %}, and your image stays candidate 1{% endif %}</span>
       <input type="text" name="instruction" maxlength="500"
              value="{{ v.instruction if v and v.decision == 'edit' and v.instruction else '' }}">
     </label>
     {% endif %}
-    <label class="field">Reason <span class="hint">required for Regenerate and Kill; recorded, not sent to the generator</span>
+    <label class="field">Reason <span class="hint">required for {% if not src %}Regenerate and {% endif %}Kill; recorded, not sent to the generator</span>
       <textarea name="reason" rows="2"></textarea>
     </label>
+    {% if src %}
+    <label class="field">Description <span class="hint">of the object in your image; Edit and Other views draw from it with the image</span>
+      <input type="text" name="prompt" maxlength="2000" value="{{ job.prompt }}">
+    </label>
+    {% else %}
     <label class="field">Prompt <span class="hint">what Regenerate draws from: change it to change the images; a new seed alone changes little</span>
       <input type="text" name="prompt" maxlength="2000" value="{{ job.prompt }}">
     </label>
+    {% endif %}
 
     <div class="actions">
       <button name="decision" value="accept" class="primary">Accept</button>
       {% if editing %}<button name="decision" value="edit">Edit</button>{% endif %}
-      <button name="decision" value="regenerate">Regenerate</button>
+      {# From your own image: a regenerate would replace it with drawn images (decision 0015) #}
+      {% if not src %}<button name="decision" value="regenerate">Regenerate</button>{% endif %}
       <button name="decision" value="kill" class="danger">Kill job</button>
     </div>
   </form>

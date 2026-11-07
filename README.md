@@ -131,10 +131,44 @@ Run now as well.
 The batch's page (`/batches/<id>`) shows progress, the total cost and the cost
 per shipped asset, contract results per clause, the judge's agreement, and a
 contact sheet of turntables. **Review** opens the gates filtered to the batch,
-one job at a time, with keys: `1`–`4` pick a candidate, `a` accepts, `r`
+one job at a time, with keys: `1`–`9` pick a candidate, `a` accepts, `r`
 regenerates (type a reason, then Ctrl+Enter), `n`/`p` skip and go back, `?`
 lists them all. After each decision the next job opens. Any gate page takes
 `?batch=<id>` and `?focus=1`.
+
+### From your own image (decision 0015)
+
+**New job → From your own image** takes a PNG or JPEG (up to 20 MB): a photo,
+a drawing, a found image. No concepts are drawn. The image is the job's one
+candidate at the concept gate, where you confirm the mode and profile as
+usual, and then it is meshed like any concept. A busy background is fine,
+because TRELLIS.2 removes it. The prompt is still required, as a short
+description ("a brass oil lantern"): the classifier and the judge read it,
+and Edit and Other views draw from it with the image.
+
+- **Where it came from:** you declare its origin (your own, someone else's
+  under a licence, or unknown), its licence as an SPDX identifier, and, for
+  CC BY, the attribution. The asset keeps the generator's licence; the
+  image's licence is recorded beside it, on the job page and in the catalog.
+  `NOASSERTION` (unknown) is accepted, but the contract's F1 then quarantines
+  the asset.
+- **At the gate:** there is no Regenerate, since it would replace your image.
+  Edit redraws from it, and your image stays candidate 1. Back from the asset
+  gate without an instruction returns straight to your image.
+- **The GPU:** the job waits at the concept gate without counting toward
+  `GPU_BATCH_START`. It needs the GPU only once accepted, or for an Edit.
+- **Files:** the image is stored once under `storage/uploads/`, as a PNG
+  with its EXIF rotation applied, its metadata stripped, and at most 2048 px
+  on a side.
+
+As JSON, with the image base64-encoded:
+
+    curl -X POST localhost:8000/assets -H 'Content-Type: application/json' -d '{
+      "idempotency_key": "lantern-1", "prompt": "a brass oil lantern", "mode": "single",
+      "declared_size_meters": 0.4, "provider": "trellis2",
+      "image": {"data": "'"$(base64 -w0 lantern.jpg)"'", "origin": "own", "licence": "LicenseRef-Own-Work"}}'
+
+Batches take prompts only.
 
 ### What's in the browser
 
@@ -150,8 +184,9 @@ lists them all. After each decision the next job opens. Any gate page takes
   provider and model version, every gate decision and its reason, each contract
   run clause by clause, the tasks and their errors, what it and each asset cost,
   and the shipped model.
-- **New job** (`/jobs/new`): the submission form. The same rules as `POST /assets`;
-  a double click or a resubmit returns the job already made.
+- **New job** (`/jobs/new`): the submission form, from a prompt or from your
+  own image. The same rules as `POST /assets`; a double click or a resubmit
+  returns the job already made.
 - **Batches** (`/batches`, `/jobs/batch`): many prompts at once, and each batch's
   progress and cost (above).
 - **Concept gate** and **asset gate**: the two human decisions, filtered to a

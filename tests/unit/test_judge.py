@@ -201,6 +201,20 @@ def test_auto_waits_when_a_required_front_is_unknown() -> None:
     assert rule(_accept(None), None, _asset_situation(front_required=False)).action == APPLY
 
 
+def test_the_judge_never_regenerates_your_own_image() -> None:
+    """Decision 0015: a regenerate would replace the image; an edit or an accept may apply."""
+    base = dict(gate="concept", gate_mode="auto", auto_allowed=True, threshold=0.8, regenerates=0,
+                max_regenerates=1, mode="single", profile="prop")
+    regenerate = Judgement(decision="regenerate", confidence=0.95, flags=(), reason="blurry")
+    verdict = rule(regenerate, None, Situation(upload=True, **base))
+    assert (verdict.action, verdict.reason) == (WAITING, "a regenerate would replace your own image: a person decides")
+    assert rule(regenerate, None, Situation(**base)).action == APPLY
+    edit = Judgement(decision="edit", chosen="u.png", instruction="x", confidence=0.95, flags=(), reason="r")
+    assert rule(edit, None, Situation(upload=True, **base)).action == APPLY
+    accept = Judgement(decision="accept", chosen="u.png", confidence=0.95, flags=(), reason="r")
+    assert rule(accept, None, Situation(upload=True, **base)).action == APPLY
+
+
 def test_the_judges_accept_carries_its_front_to_the_gate() -> None:
     assert asset_decision(_accept("left")).front == "left"
     regenerate = Judgement(decision="regenerate", front="left", confidence=0.9, flags=(), reason="holes")

@@ -39,7 +39,7 @@
       <p class="downloads">
         <a href="{{ url_for('files', stored=a.glb_path) }}" download="{{ a.prompt | slug }}.glb">GLB</a>
         {% if a.fbx_path %}<a href="{{ url_for('files', stored=a.fbx_path) }}" download="{{ a.prompt | slug }}.fbx">FBX</a>{% endif %}
-        <span class="muted">{{ a.output_licence }} · {{ when(a.created_at) }}</span>
+        <span class="muted">{{ a.output_licence }}{% if a.source_licence %} · from your image, {{ a.source_licence }}{% endif %} · {{ when(a.created_at) }}</span>
       </p>
     </div>
   </li>

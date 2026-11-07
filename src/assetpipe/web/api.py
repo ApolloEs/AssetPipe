@@ -15,6 +15,13 @@ job, e.g. {"pipeline_type": "1024_cascade"}, for experiments (decision 0010).
 
 `gate_mode` (optional): manual, suggest or auto (decision 0012), among those
 the judges can offer. Without one, GATE_MODE applies when it can.
+
+`image` (optional): your own image as the concept (decision 0015),
+{"data": <base64 PNG or JPEG>, "origin": own|licensed|unknown, "licence": <SPDX>,
+"attribution"?, "url"?, "filename"?}. The prompt is still required, as a short
+description of the object: the classifier, the judge, Edit and Other views
+read it. Such a job starts at the concept gate with the image as its one
+candidate; no concepts are drawn, so it waits for no GPU until it is accepted.
 """
 
 from __future__ import annotations
@@ -22,7 +29,6 @@ from __future__ import annotations
 import json
 import math
 import secrets
-
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -31,11 +37,12 @@ from uuid import UUID
 from flask import Blueprint, Response, jsonify, request, url_for
 from sqlalchemy import Connection, Engine, Row, text
 
-from assetpipe import generation
+from assetpipe import generation, uploads
 from assetpipe.contract.profile import ProfileError, load_profile
 from assetpipe.judge import default_gate_mode, gate_modes
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, enqueue
+from assetpipe.uploads import ImageError, PreparedImage
 from assetpipe.web import services
 
 bp = Blueprint("api", __name__, url_prefix="/assets")
@@ -48,12 +55,13 @@ MAX_SEED = 2 ** 63 - 1 # job.seed is bigint
 
 # Compared on a repeated idempotency key. Seed only when the client sent one:
 # an omitted seed is chosen at random, and a retry would choose another
-COMPARED = ("prompt", "requested_mode", "requested_profile", "declared_size_meters", "provider", "generation")
+COMPARED = ("prompt", "requested_mode", "requested_profile", "declared_size_meters", "provider", "generation",
+            "source_image")
 
 JOB_COLUMNS = """
     id, status, prompt, requested_mode, suggested_mode, confirmed_mode,
     requested_profile, suggested_profile, profile, classifier_status,
-    declared_size_meters, provider, seed, generation, gate_mode, batch_id, created_at, updated_at
+    declared_size_meters, provider, seed, generation, gate_mode, batch_id, source_image, created_at, updated_at
 """
 
 
@@ -121,12 +129,26 @@ def validate(
     else:
         job["declared_size_meters"] = float(size)
 
+    # Your own image: checked and cleaned here, written to storage by store_upload
+    image = body.get("image")
+    if image is not None:
+        source, problems = uploads.check_source(image)
+        errors.extend(problems)
+        if isinstance(image, dict):
+            try:
+                job["upload"] = uploads.prepare_image(uploads.decode_base64(image.get("data")))
+            except ImageError as exc:
+                errors.append(str(exc))
+            else:
+                job["source_image"] = source
+
     provider_name = body.get("provider", DEFAULT_PROVIDER)
     provider = providers.get(provider_name) if isinstance(provider_name, str) else None
     if provider is None:
         errors.append(f"unknown provider {provider_name!r}")
-    elif not provider.capabilities().text_conditioning:
-        # Capability negotiation: refuse now, not halfway through the pipeline
+    elif image is None and not provider.capabilities().text_conditioning:
+        # Capability negotiation: refuse now, not halfway through the pipeline.
+        # A job from your own image draws nothing from its text.
         errors.append(f"provider {provider_name!r} cannot generate from a text prompt")
     else:
         job["provider"] = provider_name
@@ -175,6 +197,7 @@ def job_json(row: Row) -> dict[str, Any]:
         "generation": row.generation,
         "gate_mode": row.gate_mode,
         "batch_id": None if row.batch_id is None else str(row.batch_id),
+        "source_image": row.source_image,
         "created_at": row.created_at.isoformat(),
         "updated_at": row.updated_at.isoformat(),
         "links": {"self": url_for("api.get_job", job_id=row.id)},
@@ -192,6 +215,24 @@ def _same_request(existing: Row, job: dict[str, Any], seed_sent: bool) -> bool:
 Submitted = Literal["created", "retry", "conflict"]
 
 
+def store_upload(job: dict[str, Any], storage_dir: Path) -> dict[str, Any]:
+    """A validated job with its uploaded image written to storage, ready for
+    insert_job. A job without one is returned as it is.
+
+    Written before the job's transaction: a retry, or a submit that fails
+    after, leaves at most a file the same bytes will reuse.
+    """
+    upload: PreparedImage | None = job.get("upload")
+    if upload is None:
+        return job
+    job = {k: v for k, v in job.items() if k != "upload"}
+    job["source_image"] = {
+        "path": uploads.save(upload, storage_dir), "sha256": upload.sha256,
+        "width": upload.width, "height": upload.height, **job["source_image"],
+    }
+    return job
+
+
 def insert_job(conn: Connection, job: dict[str, Any]) -> tuple[Row, Submitted]:
     """Store a validated job and queue its first tasks, inside the caller's transaction.
 
@@ -205,6 +246,13 @@ def insert_job(conn: Connection, job: dict[str, Any]) -> tuple[Row, Submitted]:
     job.setdefault("generation", None)
     job.setdefault("gate_mode", "manual")
     job.setdefault("batch_id", None)
+    job.setdefault("source_image", None)
+    source = job["source_image"]
+    if "upload" in job or (source is not None and "path" not in source):
+        raise ValueError("store_upload first: the image is not in storage yet")
+    # Your own image: the job starts at the concept gate with it as the one candidate
+    status = "QUEUED" if source is None else "CONCEPT_REVIEW"
+    candidates = None if source is None else [uploads.upload_candidate(source, job["seed"])]
 
     # ON CONFLICT: a concurrent duplicate waits for the first insert to commit
     # then inserts nothing, the SELECT below then finds that job
@@ -212,19 +260,29 @@ def insert_job(conn: Connection, job: dict[str, Any]) -> tuple[Row, Submitted]:
         text(
             """
             INSERT INTO jobs (idempotency_key, prompt, requested_profile, declared_size_meters,
-                                provider, seed, requested_mode, generation, gate_mode, batch_id)
+                                provider, seed, requested_mode, generation, gate_mode, batch_id,
+                                source_image, status, concept_paths)
             VALUES (:idempotency_key, :prompt, :requested_profile, :declared_size_meters,
-                    :provider, :seed, :requested_mode, CAST(:generation_json AS jsonb), :gate_mode, :batch_id)
+                    :provider, :seed, :requested_mode, CAST(:generation_json AS jsonb), :gate_mode, :batch_id,
+                    CAST(:source_json AS jsonb), :status, CAST(:candidates_json AS jsonb))
             ON CONFLICT (idempotency_key) DO NOTHING
             RETURNING id
             """
         ),
-        {**job, "generation_json": None if job["generation"] is None else json.dumps(job["generation"])},
+        {
+            **job, "status": status,
+            "generation_json": None if job["generation"] is None else json.dumps(job["generation"]),
+            "source_json": None if source is None else json.dumps(source),
+            "candidates_json": None if candidates is None else json.dumps(candidates),
+        },
     ).scalar_one_or_none()
 
     if new_id is not None:
-        # In parallel: the suggestion is usually ready before the candidates
-        enqueue(conn, NewTask("concept", new_id))
+        # In parallel: the suggestion is usually ready before the candidates.
+        # Your own image is the candidate, so nothing is drawn; the classifier
+        # still runs, and enqueues the judge when the gate mode asks for one.
+        if source is None:
+            enqueue(conn, NewTask("concept", new_id))
         enqueue(conn, NewTask("classify", new_id))
     row = _find_by_key(conn, job["idempotency_key"])
 
@@ -254,7 +312,7 @@ def submit() -> tuple[Response, int] | tuple[Response, int, dict[str, str]]:
     if errors:
         return jsonify(errors=errors), 422
 
-    row, outcome = submit_job(svc.engine, job)
+    row, outcome = submit_job(svc.engine, store_upload(job, svc.settings.storage_dir))
     if outcome == "created":
         return jsonify(job_json(row)), 201, {"Location": url_for("api.get_job", job_id=row.id)}
     if outcome == "retry":

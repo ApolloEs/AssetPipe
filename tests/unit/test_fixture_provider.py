@@ -127,11 +127,15 @@ def test_missing_generated_mesh_points_at_dirty_py(tmp_path: Path) -> None:
         provider.generate_mesh(fixtures / "images" / "cannon-mobile.png", PARAMS, tmp_path / "w")
 
 
-def test_unknown_image_is_rejected(fixtures: Path, tmp_path: Path) -> None:
+def test_any_other_image_gets_a_fixture_picked_by_its_content(fixtures: Path, tmp_path: Path) -> None:
+    """Your own uploaded image (decision 0015) runs offline: the same image
+    always gets the same fixture mesh."""
+    provider = LocalFixtureProvider(fixtures)
     stranger = tmp_path / "stranger.png"
     stranger.write_text("not a fixture")
-    with pytest.raises(ProviderError, match="not one of the fixture"):
-        LocalFixtureProvider(fixtures).generate_mesh(stranger, PARAMS, tmp_path / "w")
+    first = provider.generate_mesh(stranger, PARAMS, tmp_path / "a")
+    again = provider.generate_mesh(stranger, PARAMS, tmp_path / "b")
+    assert first.path.read_bytes() == again.path.read_bytes()
 
 
 # --- simulation ----------------------------------------------------------------

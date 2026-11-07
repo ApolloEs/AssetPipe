@@ -32,6 +32,14 @@
 <section class="card" aria-labelledby="provenance-h">
   <h2 id="provenance-h">Provenance</h2>
   <dl class="facts">
+    {% set src = job.source_image %}
+    <div><dt>Image</dt><dd>{% if src %}your own{% if src.filename %}, <span class="mono">{{ src.filename }}</span>{% endif %}
+      ({{ src.width }}×{{ src.height }}): {{ origins.get(src.origin, src.origin) }}
+      · licence <span class="mono">{{ src.licence }}</span>{% if src.licence == unknown_licence %} <span class="badge badge-attention">unknown: F1 refuses it</span>{% endif %}
+      {% if src.attribution %}· by {{ src.attribution }}{% endif %}
+      {% if src.url %}· <a href="{{ src.url }}" rel="noopener noreferrer nofollow">source</a>{% endif %}
+      <br><span class="muted">The asset carries the generator's licence too, shown with it below.</span>
+      {% else %}generated from the prompt{% endif %}</dd></div>
     <div><dt>Declared size</dt><dd>{{ job.declared_size_meters }} m</dd></div>
     <div><dt>Provider</dt><dd>{{ job.provider }}</dd></div>
     <div><dt>Model version</dt><dd class="mono">{{ job.provider_model_version or '–' }}</dd></div>
@@ -62,10 +70,16 @@
         charged {{ s.charged | usd }}{% if s.credit_charged is none %} (estimated){% endif %} for {{ s.jobs }} job(s)</span>{% endfor %}
     </dd></div>
   </dl>
+  {% if src and src.path != job.selected_concept_path %}
+  <figure class="concept concept-small">
+    <img src="{{ url_for('files', stored=src.path) }}" alt="Your image">
+    <figcaption>Your image</figcaption>
+  </figure>
+  {% endif %}
   {% if job.selected_concept_path %}
   <figure class="concept concept-small">
     <img src="{{ url_for('files', stored=job.selected_concept_path) }}" alt="Approved concept">
-    <figcaption>Approved concept</figcaption>
+    <figcaption>Approved concept{% if src and src.path == job.selected_concept_path %}: your image{% elif src %}, edited from your image{% endif %}</figcaption>
   </figure>
   {% endif %}
 </section>
@@ -153,7 +167,8 @@
         {% endif %}
         <div><dt>Made with</dt><dd>{{ part.mesh_generation | made_with }}</dd></div>
         <div><dt>Size</dt><dd>{{ part.bytes_before | filesize }} → <strong>{{ part.bytes_after | filesize }}</strong></dd></div>
-        <div><dt>Licence</dt><dd>{{ part.output_licence }}</dd></div>
+        <div><dt>Licence</dt><dd>{{ part.output_licence }}{% if src %} <span class="muted">(the generator's)</span>
+          · your image's <span class="mono">{{ src.licence }}</span>{% if src.attribution %}, by {{ src.attribution }}{% endif %}{% endif %}</dd></div>
         <div><dt>Cataloged</dt><dd>{{ when(part.cataloged_at) }}</dd></div>
         {% if part.id in money.assets %}{% set pc = money.assets[part.id] %}
         <div><dt>Cost</dt><dd><strong>{{ pc.total | usd }}</strong>{% if not pc.known %} <span class="muted">or more</span>{% endif %}

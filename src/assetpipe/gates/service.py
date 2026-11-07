@@ -30,6 +30,7 @@ from assetpipe.contract.profile import FRONTS, ProfileError, load_profile
 from assetpipe.generation import TRELLIS_PIPELINE_TYPES
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, enqueue
+from assetpipe.uploads import upload_candidate
 
 USER = "user"
 # edit is recorded as a regenerate whose subject says what to redraw, and so is
@@ -71,9 +72,11 @@ GATE_PROFILE = """(SELECT d.subject ->> 'chosen_profile' FROM gate_decisions d
 CONCEPT_COLUMNS = f"""
     id, prompt, status, provider, concept_paths, concept_views, declared_size_meters, created_at,
     requested_mode, suggested_mode, requested_profile, suggested_profile,
-    suggestion_reason, classifier_status, classifier_version, gate_mode,
+    suggestion_reason, classifier_status, classifier_version, gate_mode, source_image,
     {GATE_PROFILE} AS gate_profile
 """
+UPLOAD_NO_REGENERATE = ("this job starts from your own image: a regenerate would draw new images from the "
+                        "description instead. Edit it, or kill the job and submit another")
 
 
 class Refused(Exception):
@@ -293,6 +296,8 @@ class Gates:
         self, conn: Connection, job_id: UUID, job: Row, d: ConceptDecision, reason: str | None, decided_by: str,
     ) -> tuple[UUID, str | None]:
         """A new round from the prompt. The note says when only the seed changes."""
+        if job.source_image is not None:
+            raise Refused(UPLOAD_NO_REGENERATE)
         prompt = d.prompt.strip() or job.prompt
         if len(prompt) > MAX_PROMPT:
             raise Refused(f"the prompt must be at most {MAX_PROMPT} characters")
@@ -340,7 +345,7 @@ class Gates:
             subject={**_concept_subject(job, chosen=None, chosen_profile=self._round_profile(d.profile, job)),
                      "edit": {"from": source, "instruction": instruction}},
         )
-        new_round(conn, job_id, job.prompt, prompt)
+        new_round(conn, job_id, job.prompt, prompt, edit=True)
         return decision_id
 
     # --- asset gate ---------------------------------------------------------------
@@ -432,7 +437,7 @@ class Gates:
                 ),
                 {"id": part_id},
             )
-            new_round(conn, part.job_id, part.prompt, subject["prompt"])
+            new_round(conn, part.job_id, part.prompt, subject["prompt"], edit="edit" in subject)
         else:
             conn.execute(text("UPDATE part_jobs SET status = 'REJECTED' WHERE id = :id"), {"id": part_id})
             # Stopped by a person: KILLED, once no part can still succeed.
@@ -552,20 +557,41 @@ def _concept_subject(job: Row, *, chosen: str | None, chosen_profile: str | None
     }
 
 
-def new_round(conn: Connection, job_id: UUID, old_prompt: str, prompt: str) -> None:
+def new_round(conn: Connection, job_id: UUID, old_prompt: str, prompt: str, *, edit: bool = False) -> None:
     """Back to QUEUED with a concept task, before which the stage stores nothing.
 
     Back to QUEUED before enqueueing: the concept stage only stores candidates
     for a QUEUED job, so otherwise the new round would be dropped.
+
+    A job from your own image that is sent back without an edit has nothing
+    to draw: it returns to the concept gate at once, its image the one
+    candidate again, rather than drawing from the description (decision 0015).
     """
-    conn.execute(
-        text(
-            "UPDATE jobs SET status = 'QUEUED', prompt = :prompt, concept_paths = NULL, concept_views = NULL "
-            "WHERE id = :id"
-        ),
-        {"prompt": prompt, "id": job_id},
-    )
-    enqueue(conn, NewTask("concept", job_id))
+    job = conn.execute(
+        text("SELECT seed, source_image, gate_mode, classifier_status FROM jobs WHERE id = :id"), {"id": job_id}
+    ).one()
+    if job.source_image is not None and not edit:
+        conn.execute(
+            text(
+                "UPDATE jobs SET status = 'CONCEPT_REVIEW', prompt = :prompt, "
+                "concept_paths = CAST(:candidates AS jsonb), concept_views = NULL WHERE id = :id"
+            ),
+            {"prompt": prompt, "id": job_id,
+             "candidates": json.dumps([upload_candidate(job.source_image, job.seed)])},
+        )
+        # The judge looks again, as after a drawn round; with a new prompt the
+        # classify task below enqueues it once the new suggestion is in
+        if job.gate_mode != "manual" and job.classifier_status != "not_run" and prompt == old_prompt:
+            enqueue(conn, NewTask("judge", job_id))
+    else:
+        conn.execute(
+            text(
+                "UPDATE jobs SET status = 'QUEUED', prompt = :prompt, concept_paths = NULL, concept_views = NULL "
+                "WHERE id = :id"
+            ),
+            {"prompt": prompt, "id": job_id},
+        )
+        enqueue(conn, NewTask("concept", job_id))
 
     # A suggestion describes the prompt it was made for. A new prompt is
     # classified again; the old suggestion stays in this decision's subject.

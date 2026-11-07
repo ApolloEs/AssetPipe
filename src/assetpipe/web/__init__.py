@@ -57,6 +57,8 @@ def create_app(
     # a key per process, the redirect after a button can land on the other one
     # and its message is lost.
     app.secret_key = settings.secret_key or secrets.token_hex(32)
+    # Your own image: up to 20 MB, a third more as base64 in a JSON body
+    app.config["MAX_CONTENT_LENGTH"] = 32 * 1024 * 1024
     app.extensions["assetpipe"] = Services(settings, engine, providers)
 
     # Imported here: the blueprints import services() from this module.

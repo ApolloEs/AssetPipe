@@ -13,23 +13,44 @@ browser resubmit returns the job already made instead of paying for another.
 
 from __future__ import annotations
 
+import base64
 from typing import Any
 from uuid import uuid4
 
 from flask import Blueprint, flash, redirect, render_template, request, url_for
-from werkzeug.datastructures import ImmutableMultiDict
+from werkzeug.datastructures import FileStorage, ImmutableMultiDict
 from werkzeug.wrappers import Response
 
+from assetpipe import uploads
 from assetpipe.contract.profile import list_profiles
 from assetpipe.generation import TRELLIS_PIPELINE_TYPES
 from assetpipe.judge import default_gate_mode, gate_modes
 from assetpipe.web import services
-from assetpipe.web.api import DEFAULT_PROVIDER, submit_job, validate
+from assetpipe.web.api import DEFAULT_PROVIDER, store_upload, submit_job, validate
 
 bp = Blueprint("jobs", __name__, url_prefix="/jobs")
 
 
-def _body(form: ImmutableMultiDict) -> dict[str, Any]:
+def _image(form: ImmutableMultiDict, files: ImmutableMultiDict) -> dict[str, Any] | None:
+    """Your own image as POST /assets takes it, or None when no file was chosen."""
+    upload: FileStorage | None = files.get("image")
+    if upload is None or not upload.filename:
+        return None
+    data = upload.stream.read(uploads.MAX_BYTES + 1)  # one byte over: prepare_image says it is too large
+    licence = form.get("image_licence", "")
+    if licence == "other":
+        licence = form.get("image_licence_other", "")
+    return {
+        "data": base64.b64encode(data).decode("ascii"),
+        "filename": upload.filename,
+        "origin": form.get("image_origin"),
+        "licence": licence,
+        "attribution": form.get("image_attribution", ""),
+        "url": form.get("image_url", "").strip(),
+    }
+
+
+def _body(form: ImmutableMultiDict, files: ImmutableMultiDict | None = None) -> dict[str, Any]:
     """The form as the JSON body POST /assets takes. Numbers that do not parse
     are passed on as text, so validate reports them with its usual message."""
     body: dict[str, Any] = {
@@ -58,6 +79,9 @@ def _body(form: ImmutableMultiDict) -> dict[str, Any]:
             body["seed"] = int(seed)
         except ValueError:
             body["seed"] = seed
+    image = _image(form, files) if files is not None else None
+    if image is not None:
+        body["image"] = image
     return body
 
 
@@ -74,6 +98,9 @@ def _render(values: dict[str, str], errors: list[str], status: int = 200) -> tup
         pipeline_types=TRELLIS_PIPELINE_TYPES,
         gate_modes=gate_modes(svc.settings),
         default_gate_mode=default_gate_mode(svc.settings),
+        origins=uploads.ORIGIN_LABELS,
+        licences=uploads.LICENCE_CHOICES,
+        unknown_licence=uploads.UNKNOWN_LICENCE,
     ), status
 
 
@@ -86,13 +113,19 @@ def new_job() -> tuple[str, int]:
 def submit_new_job() -> Response | tuple[str, int]:
     svc = services()
     form = request.form
-    job, errors = validate(_body(form), svc.providers, svc.settings.profiles_dir,
+    body = _body(form, request.files)
+    job, errors = validate(body, svc.providers, svc.settings.profiles_dir,
                            gate_modes=gate_modes(svc.settings), default_gate_mode=default_gate_mode(svc.settings))
     if errors:
-        # Nothing was stored, so the same key is still unused
-        return _render(form.to_dict(), errors, 422)
+        # Nothing was stored, so the same key is still unused. A browser never
+        # refills a file input: say so, rather than let it look kept.
+        values = form.to_dict()
+        if "image" in body:
+            errors.append("choose the image again: a browser does not keep it after a refused submit")
+            values["image_tried"] = "1"
+        return _render(values, errors, 422)
 
-    row, outcome = submit_job(svc.engine, job)
+    row, outcome = submit_job(svc.engine, store_upload(job, svc.settings.storage_dir))
     if outcome == "conflict":
         # This form was submitted before and then edited: a new key makes the
         # next submit a new job, rather than silently showing the old one

@@ -14,10 +14,12 @@
 {% endif %}
 
 <article class="card">
-  <form method="post" action="{{ url_for('jobs.submit_new_job') }}">
+  <form method="post" action="{{ url_for('jobs.submit_new_job') }}" enctype="multipart/form-data">
     <input type="hidden" name="idempotency_key" value="{{ values.idempotency_key }}">
 
     <label class="field">Prompt
+      <span class="hint">With your own image below: a short description of the object, e.g. "a brass oil lantern".
+        The classifier and the judge read it, and Edit and Other views draw from it.</span>
       <textarea name="prompt" rows="3" maxlength="2000" required
                 placeholder="a rusty cannon on wheels">{{ values.prompt or '' }}</textarea>
       {% if fixture_names %}
@@ -26,6 +28,45 @@
         gets that one first.</span>
       {% endif %}
     </label>
+
+    {# Never defaulted: where an image came from is declared, not assumed (F1) #}
+    {% set licence_pick = values.image_licence or '' %}
+    <details class="advanced" {% if values.image_tried %}open{% endif %}>
+      <summary>From your own image (optional)</summary>
+      <p class="hint">A photo or a drawing, PNG or JPEG, up to 20 MB. No concepts are drawn: your image is the one
+        candidate at the concept gate, where you confirm the mode and the profile as usual. One object, whole and
+        in view; a busy background is removed.</p>
+      <label class="field">Image
+        <input type="file" name="image" accept="image/png,image/jpeg">
+      </label>
+      <fieldset class="mode">
+        <legend>Where it comes from</legend>
+        {% for value, label in origins.items() %}
+        <label><input type="radio" name="image_origin" value="{{ value }}"
+               {% if values.image_origin == value %}checked{% endif %}> {{ label | capitalize }}</label>
+        {% endfor %}
+      </fieldset>
+      <label class="field">Its licence
+        <span class="hint">Recorded with the asset beside the generator's. {{ unknown_licence }} (unknown) is
+          accepted here, but the contract's F1 then quarantines the asset.</span>
+        <select name="image_licence">
+          <option value="" {% if not licence_pick %}selected{% endif %}>choose…</option>
+          {% for licence in licences %}
+          <option value="{{ licence }}" {% if licence_pick == licence %}selected{% endif %}>{{ licence }}{% if licence == unknown_licence %} (I don't know){% endif %}</option>
+          {% endfor %}
+          <option value="other" {% if licence_pick == 'other' %}selected{% endif %}>another SPDX identifier…</option>
+        </select>
+      </label>
+      <label class="field">Another licence <span class="hint">only with "another SPDX identifier", e.g. CC-BY-NC-4.0</span>
+        <input type="text" name="image_licence_other" maxlength="100" value="{{ values.image_licence_other or '' }}">
+      </label>
+      <label class="field">Attribution <span class="hint">who made it; required by CC BY licences</span>
+        <input type="text" name="image_attribution" maxlength="500" value="{{ values.image_attribution or '' }}">
+      </label>
+      <label class="field">Link <span class="hint">where it was found; optional</span>
+        <input type="url" name="image_url" maxlength="500" value="{{ values.image_url or '' }}">
+      </label>
+    </details>
 
     {# Never defaulted: the system may suggest a mode, never apply one silently. #}
     <fieldset class="mode">

@@ -110,7 +110,7 @@ class LocalFixtureProvider:
         ]
 
     def _copies(self, image: Path, names: list[str], seed: int, out_dir: Path) -> list[ConceptImage]:
-        self._asset_for_image(image)  # only a fixture image can be redrawn
+        self._asset_for_image(image)  # the reference must be readable, as for a real provider
         out_dir.mkdir(parents=True, exist_ok=True)
         copies = []
         for i, name in enumerate(names):
@@ -223,11 +223,16 @@ class LocalFixtureProvider:
         return up_axis if up_axis in UP_AXES else None
 
     def _asset_for_image(self, image: Path) -> FixtureAsset:
+        """The fixture an image shows. Any other image, such as your own
+        uploaded one (decision 0015), gets a fixture picked by its content: the
+        same image always the same one, so an upload job runs offline too."""
+        if not self._assets:
+            raise ProviderError("no fixture assets to serve")
         digest = _digest(image)
         for asset in self._assets:
             if asset.image_digest == digest:
                 return asset
-        raise ProviderError(f"{image.name} is not one of the fixture concept images")
+        return self._assets[int(digest, 16) % len(self._assets)]
 
     def _simulate(self, operation: str) -> None:
         """Configurable latency and failure rate"""

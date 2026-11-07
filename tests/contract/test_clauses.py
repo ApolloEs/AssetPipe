@@ -467,6 +467,24 @@ def test_f1_incomplete_provenance(change: dict, missing: str) -> None:
     assert not result.passed and missing in result.detail["missing"]
 
 
+@pytest.mark.parametrize(
+    ("source_licence", "passed"),
+    [("CC-BY-4.0", True), ("LicenseRef-Own-Work", True), ("NOASSERTION", False), ("", False)],
+)
+def test_f1_your_own_image_needs_a_known_licence(source_licence: str, passed: bool) -> None:
+    """Decision 0015: an asset from your own image needs the image's licence too."""
+    result = f1_provenance_complete(dataclasses.replace(COMPLETE, source_licence=source_licence))
+    assert result.passed is passed
+    assert ("source_image_licence" in result.detail["missing"]) is not passed
+    assert result.detail["source_licence"] == source_licence
+    assert result.detail["output_licence"] == "CC0-1.0"  # the generator's, kept beside it
+
+
+def test_f1_a_generated_job_has_no_image_licence_to_check() -> None:
+    result = f1_provenance_complete(COMPLETE)
+    assert result.passed and "source_licence" not in result.detail
+
+
 # --- the optimized file (after gltfpack) ------------------------------------------------
 
 

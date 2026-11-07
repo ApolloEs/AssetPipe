@@ -19,6 +19,10 @@ profile is known before the round is drawn (decision 0014): the one picked at
 the gate's last regenerate, else the requested one, else, after the first
 round, the classifier's. An edit is
 redrawn from an image that already shows the pose, so it gets none.
+
+A job from your own image (decision 0015) comes here only for an edit: it
+starts at the concept gate with its image as the candidate. The image stays
+candidate 1 of every edited round.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from assetpipe.costs.gpu import record_gpu_seconds
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, Outcome, enqueue
 from assetpipe.stages import provider_for
+from assetpipe.uploads import upload_candidate
 from assetpipe.worker.stage import Stage, StageContext
 
 CONCEPT_COUNT = 4
@@ -84,7 +89,7 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
             job = conn.execute(
                 text(
                     """
-                    SELECT j.prompt, j.seed, j.provider, j.requested_profile, j.suggested_profile,
+                    SELECT j.prompt, j.seed, j.provider, j.requested_profile, j.suggested_profile, j.source_image,
                            (SELECT d.subject ->> 'chosen_profile' FROM gate_decisions d
                             WHERE d.job_id = j.id AND d.gate = 'concept'
                             ORDER BY d.decided_at DESC LIMIT 1) AS gate_profile,
@@ -125,6 +130,12 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
             {"path": ctx.relative(image.path), "seed": image.seed, **({"staging": staging} if staging else {})}
             for image in images
         ]
+        if job.source_image is not None:
+            # Your own image stays the first candidate, so the original can
+            # still be picked; what was drawn from it is marked as derived,
+            # covered by the licence you declared for it (decision 0015)
+            candidates = [upload_candidate(job.source_image, job.seed),
+                          *({**c, "derived_from": "upload"} for c in candidates)]
 
         def apply(conn: Connection) -> None:
             # Only a job still waiting for concepts moves on. A job killed

@@ -21,6 +21,7 @@ from flask import Blueprint, abort, flash, redirect, render_template, request, u
 from sqlalchemy import Connection, text
 from werkzeug.wrappers import Response
 
+from assetpipe import uploads
 from assetpipe.batches import get_batch
 from assetpipe.cancel import ACTIVE, NotCancellable, cancel_job
 from assetpipe.costs.report import asset_costs, job_costs, session_costs
@@ -120,6 +121,7 @@ def catalog() -> str:
                        a.glb_path, a.fbx_path, a.thumbnail_path,
                        a.tris_before, a.tris_after, a.bytes_before, a.bytes_after,
                        a.output_licence, a.lods, a.created_at,
+                       j.source_image ->> 'licence' AS source_licence,
                        ARRAY(
                            SELECT DISTINCT v.clause FROM validation_results v
                            WHERE v.part_job_id = a.part_job_id
@@ -158,6 +160,8 @@ def job(job_id: UUID) -> str:
             runs=_runs(conn, [part.id for part in parts]),
             tasks=_tasks(conn, job_id),
             batch=get_batch(conn, job.batch_id) if job.batch_id else None,
+            origins=uploads.ORIGIN_LABELS,
+            unknown_licence=uploads.UNKNOWN_LICENCE,
         )
 
 

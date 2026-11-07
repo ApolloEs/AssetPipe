@@ -26,6 +26,7 @@ from flask import Blueprint, abort, flash, redirect, render_template, request, u
 from sqlalchemy import Connection, Row, text
 from werkzeug.wrappers import Response
 
+from assetpipe import uploads
 from assetpipe.batches import get_batch
 from assetpipe.contract.profile import list_profiles
 from assetpipe.gates.service import (
@@ -197,6 +198,8 @@ def concept_gate() -> str:
         can_edit=can_edit,
         profiles=list_profiles(svc.settings.profiles_dir),
         preselected=preselected,
+        origins=uploads.ORIGIN_LABELS,
+        unknown_licence=uploads.UNKNOWN_LICENCE,
         queue=queue,
         queue_url=lambda at=None: queue_url("gates.concept_gate", queue, at),
     )
