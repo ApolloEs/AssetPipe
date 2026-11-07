@@ -37,7 +37,7 @@ from typing import Any
 
 from assetpipe.gpuhost import host as hosts
 from assetpipe.gpuhost import offers as offerlist
-from assetpipe.gpuhost.policy import RELEASE, RENT, Decision, Rules, decide
+from assetpipe.gpuhost.policy import APPLY_SUGGESTIONS, RELEASE, RENT, Decision, Rules, decide
 from assetpipe.gpuhost.sessions import as_policy_session
 from assetpipe.gpuhost.tokens import CheckFailed, check_token, image_exists
 from assetpipe.gpuhost.vast import LABEL, OfferGone, Vast, VastError, create_payload
@@ -306,6 +306,14 @@ class Manager:
                                                             f"trying again in {AUTO_RETRY.seconds} s")
                 return
             self.run_now.clear()
+            if row.state == "ready" and decision.action == APPLY_SUGGESTIONS:
+                # The work they send keeps the GPU busy; if none could be applied,
+                # nothing is due any more and the next tick releases as usual
+                applied = self.store.apply_suggestions()
+                self.decision = Decision(APPLY_SUGGESTIONS, f"{decision.reason}: {applied} applied")
+                if applied:
+                    self.store.busy(row.id)
+                return
             if row.state in ("booting", "ready") and decision.action == RELEASE:
                 # A Release now that was confirmed while work waited holds that work back
                 hold = self.release_now.is_set() and self.release_holds

@@ -12,7 +12,10 @@ The phases (decision 0007):
 - running: new prompts join at once (overfill: the gpu-worker claims them);
 - releasing: after GPU_IDLE_MINUTES with nothing for the GPU, or
   GPU_GATE_GRACE_MINUTES when only gates wait (a reviewer may be about to send
-  more work), or Release now; then back to collecting.
+  more work), or Release now; then back to collecting. When only gates wait
+  and some of them hold a judge's suggestion nobody has decided on (suggest
+  mode, decision 0012), the grace ends by applying those instead: the work they
+  send keeps the rental busy.
 
 A Release now confirmed while jobs use or wait for the GPU holds them back:
 they count as `held`, and rent nothing by themselves. Run now, Choose a card,
@@ -28,6 +31,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 COLLECT, RENT, HOLD, RELEASE = "collect", "rent", "hold", "release"
+APPLY_SUGGESTIONS = "apply_suggestions"
 OPEN = ("renting", "booting", "ready", "releasing")
 
 
@@ -39,6 +43,7 @@ class Demand:
     at_gate: int = 0  # jobs whose next GPU task waits on a reviewer
     oldest_wait: timedelta | None = None  # how long the oldest queued GPU task has waited (held ones aside)
     held: int = 0  # of `waiting`, jobs held back by a release: they run on the next GPU, but rent none
+    suggestions_due: int = 0  # gates holding a confident judge's suggestion in suggest mode
 
 
 @dataclass(frozen=True)
@@ -74,7 +79,7 @@ class Rules:
 
 @dataclass(frozen=True)
 class Decision:
-    action: str  # collect, rent, hold or release
+    action: str  # collect, rent, hold, release or apply_suggestions
     reason: str  # one sentence for the dashboard
     started_by: str | None = None  # for rent: auto or run_now
 
@@ -128,6 +133,9 @@ def _running(demand: Demand, session: Session, now: datetime, rules: Rules) -> D
     idle = now - (session.last_busy_at or session.ready_at or now)
     if demand.at_gate:
         limit = timedelta(minutes=rules.gate_grace_minutes)
+        if idle >= limit and demand.suggestions_due:
+            return Decision(APPLY_SUGGESTIONS, f"only gates waited for {_minutes(idle)}: applying "
+                                               f"{demand.suggestions_due} judge suggestion(s) nobody decided on")
         if idle >= limit:
             return Decision(RELEASE, f"only gates waited for {_minutes(idle)} (GPU_GATE_GRACE_MINUTES)")
         return Decision(HOLD, f"{demand.at_gate} job(s) at a gate: holding {_count(idle)} of "

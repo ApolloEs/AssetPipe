@@ -266,3 +266,43 @@ def test_a_manual_job_enqueues_no_judge(
                    {"concept": make_concept_stage({"fixture": fake_fixture_provider})}):
         assert run_once(engine, settings, stages) is True
     assert scalar(engine, "SELECT count(*) FROM tasks WHERE stage = 'judge'") == 0
+
+
+# --- suggest mode's timeout -------------------------------------------------------
+
+
+def test_the_timeout_applies_a_confident_suggestion_on_a_gpu_job(
+    engine: Engine, settings: Settings, job_id: UUID, fake_fixture_provider,
+) -> None:
+    from assetpipe.gates.service import Gates
+    from assetpipe.judge.timeout import apply_due, due
+
+    at_concept_gate(engine, job_id, "suggest", provider="trellis2")
+    run_judge(engine, settings, FakeJudge(judgement()), fake_fixture_provider, job_id)
+    gates = Gates({"fixture": fake_fixture_provider}, settings.profiles_dir)
+    with engine.connect() as conn:
+        assert due(conn, max_regenerates=1) == 1
+    with engine.begin() as conn:
+        assert apply_due(conn, gates, max_regenerates=1) == 1
+    (row,) = judgements(engine, job_id)
+    assert row.outcome == "timeout_applied"
+    reason = scalar(engine, "SELECT reason FROM gate_decisions WHERE id = :id", id=row.gate_decision_id)
+    assert reason == "timeout: the second shows the whole crate"
+    assert scalar(engine, "SELECT status FROM jobs WHERE id = :id", id=job_id) == "IN_PROGRESS"
+
+
+def test_a_doubtful_suggestion_is_never_applied_by_the_timeout(
+    engine: Engine, settings: Settings, job_id: UUID, fake_fixture_provider,
+) -> None:
+    from assetpipe.gates.service import Gates
+    from assetpipe.judge.timeout import apply_due, due
+
+    at_concept_gate(engine, job_id, "suggest", provider="trellis2")
+    run_judge(engine, settings, FakeJudge(judgement(flags=("cropped",))), fake_fixture_provider, job_id)
+    with engine.connect() as conn:
+        assert due(conn, max_regenerates=1) == 0
+    with engine.begin() as conn:
+        assert apply_due(conn, Gates({"fixture": fake_fixture_provider}, settings.profiles_dir), 1) == 0
+    (row,) = judgements(engine, job_id)
+    assert row.outcome == "waiting" and "flagged: cropped" in row.waiting_reason  # never due again
+    assert scalar(engine, "SELECT status FROM jobs WHERE id = :id", id=job_id) == "CONCEPT_REVIEW"

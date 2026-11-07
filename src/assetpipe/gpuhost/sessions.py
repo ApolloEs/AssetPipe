@@ -7,6 +7,7 @@ while one of its GPU-provider concept or mesh tasks is queued or running.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -188,12 +189,28 @@ class Store:
     The manager's tests pass an in-memory stand-in with the same methods.
     """
 
-    def __init__(self, engine) -> None:
+    def __init__(self, engine, gates=None, max_regenerates: int = 1) -> None:
         self.engine = engine
+        self.gates = gates  # the gates service, for suggest mode's timeout (None: no timeout)
+        self.max_regenerates = max_regenerates
 
     def demand(self) -> Demand:
+        from assetpipe.judge.timeout import due
+
         with self.engine.connect() as conn:
-            return read_demand(conn, hold_since(conn))
+            demand = read_demand(conn, hold_since(conn))
+            if self.gates is not None and demand.at_gate:
+                demand = replace(demand, suggestions_due=due(conn, self.max_regenerates))
+            return demand
+
+    def apply_suggestions(self) -> int:
+        """Suggest mode's timeout: apply the due judge suggestions. Returns how many."""
+        from assetpipe.judge.timeout import apply_due
+
+        if self.gates is None:
+            return 0
+        with self.engine.begin() as conn:
+            return apply_due(conn, self.gates, self.max_regenerates)
 
     def open(self) -> Row | None:
         with self.engine.connect() as conn:

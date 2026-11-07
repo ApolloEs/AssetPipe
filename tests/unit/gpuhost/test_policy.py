@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from assetpipe.gpuhost.policy import (
+    APPLY_SUGGESTIONS,
     COLLECT,
     HOLD,
     RELEASE,
@@ -65,6 +66,10 @@ def test_collecting(demand, rules, kwargs, action, started_by, said) -> None:
         # Only gates waiting: the longer grace, for the reviewer
         (Demand(0, at_gate=1), ready(idle=12), Rules(), {}, HOLD, "at a gate: holding 12 of 15 min"),
         (Demand(0, at_gate=1), ready(idle=15), Rules(), {}, RELEASE, "only gates waited for 15 min"),
+        # Suggest mode: the grace ends by applying the judge's suggestions instead
+        (Demand(0, at_gate=2, suggestions_due=1), ready(idle=12), Rules(), {}, HOLD, "holding 12 of 15 min"),
+        (Demand(0, at_gate=2, suggestions_due=1), ready(idle=15), Rules(), {}, APPLY_SUGGESTIONS,
+         "applying 1 judge suggestion(s)"),
         (Demand(0), ready(idle=1), Rules(), {"release_now": True}, RELEASE, "Release now"),
         # A session cap ends an automatic session even with work waiting
         (Demand(2), ready(up=61), Rules(max_session_hours=1), {}, RELEASE, "GPU_MAX_SESSION_HOURS"),

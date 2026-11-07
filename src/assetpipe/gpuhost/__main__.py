@@ -18,6 +18,8 @@ from pathlib import Path
 
 from assetpipe.config import PROJECT_ROOT, ConfigError, get_settings
 from assetpipe.db.engine import get_engine
+from assetpipe.gates.service import Gates
+from assetpipe.providers import build_providers
 from assetpipe.gpuhost import api, host
 from assetpipe.gpuhost.manager import Manager, run_forever
 from assetpipe.gpuhost.sessions import Store
@@ -48,7 +50,10 @@ def main() -> int:
     )
     transport = HttpsTransport(settings.vast_api_key)
     transport.warm()
-    manager = Manager(settings, Store(get_engine()), Vast(transport), access)
+    # The gates service, for suggest mode's timeout (decision 0012)
+    gates = Gates(build_providers(settings), settings.profiles_dir)
+    store = Store(get_engine(), gates, settings.judge_max_regenerates)
+    manager = Manager(settings, store, Vast(transport), access)
 
     stop = threading.Event()
     for name in ("SIGTERM", "SIGINT", "SIGBREAK"):

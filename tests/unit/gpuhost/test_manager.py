@@ -70,9 +70,16 @@ class FakeStore:
     clock: Clock
     demand_now: Demand = field(default_factory=lambda: Demand(0))
     rows: list[Row] = field(default_factory=list)
+    suggestions: int = 0  # applied by apply_suggestions, once
 
     def demand(self) -> Demand:
         return self.demand_now
+
+    def apply_suggestions(self) -> int:
+        applied, self.suggestions = self.suggestions, 0
+        if applied:  # the work they sent: a mesh task waits for the GPU
+            self.demand_now = Demand(1)
+        return applied
 
     def open(self) -> Row | None:
         found = [r for r in self.rows if r.state in OPEN]
@@ -455,3 +462,29 @@ def test_the_credit_is_read_again_after_release_as_late_charges_land(rig) -> Non
     rig.clock.advance(minutes=31)
     rig.m.tick()
     assert session.credit_after == 7.93
+
+
+def test_suggest_mode_keeps_the_gpu_working_instead_of_releasing(rig) -> None:
+    """Only gates wait, one with a judge's suggestion: at the grace's end it is applied, not released."""
+    rig.store.demand_now = Demand(1)
+    boot_to_ready(rig)
+    rig.store.demand_now = Demand(0, at_gate=1, suggestions_due=1)
+    rig.store.suggestions = 1
+    rig.clock.advance(minutes=15)
+    rig.m.tick()
+    assert rig.store.open().state == "ready"
+    assert "applying 1 judge suggestion(s)" in rig.m.decision.reason and rig.m.decision.reason.endswith("1 applied")
+    rig.m.tick()
+    assert rig.store.open().state == "ready"  # the suggestion's work holds it
+
+
+def test_a_suggestion_that_cannot_be_applied_lets_the_gpu_go(rig) -> None:
+    rig.store.demand_now = Demand(1)
+    boot_to_ready(rig)
+    rig.store.demand_now = Demand(0, at_gate=1, suggestions_due=1)
+    rig.clock.advance(minutes=15)
+    rig.m.tick()  # nothing applied: apply_suggestions marked it waiting
+    assert rig.m.decision.reason.endswith("0 applied")
+    rig.store.demand_now = Demand(0, at_gate=1)
+    rig.m.tick()
+    assert rig.store.open() is None
