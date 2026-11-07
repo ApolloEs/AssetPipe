@@ -227,7 +227,7 @@ def test_front_and_staging_are_optional_and_never_reach_blender() -> None:
 @pytest.mark.parametrize(
     ("name", "origin", "front_required", "staged"),
     [
-        ("vehicle", "base_center", True, True),
+        ("vehicle", "base_center", True, False),  # its phrase drew wheels on a boat
         ("character", "base_center", True, True),
         ("handheld", "grip", True, True),
         ("small_item", "base_center", False, False),

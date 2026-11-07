@@ -19,7 +19,7 @@
 
 {% for job in jobs %}
 {% set mode_pick = preselected(job.requested_mode, job.suggested_mode) %}
-{% set profile_pick = preselected(job.requested_profile, job.suggested_profile) %}
+{% set profile_pick = preselected(job.gate_profile or job.requested_profile, job.suggested_profile) %}
 {% set editing = can_edit(job.provider) %}
 {% set d = last[job.id] %}
 {% set v = verdicts[job.id] %}

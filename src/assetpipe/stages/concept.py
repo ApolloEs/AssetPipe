@@ -15,7 +15,9 @@ instruction says (Provider.edit_concepts), not drawn from the prompt alone.
 
 A profile may stage its concepts ("standing upright, handle at the bottom"):
 the phrase is appended to the prompt the provider draws from, when the job's
-profile is known before the round is drawn (decision 0014). An edit is
+profile is known before the round is drawn (decision 0014): the one picked at
+the gate's last regenerate, else the requested one, else, after the first
+round, the classifier's. An edit is
 redrawn from an image that already shows the pose, so it gets none.
 """
 
@@ -83,6 +85,9 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
                 text(
                     """
                     SELECT j.prompt, j.seed, j.provider, j.requested_profile, j.suggested_profile,
+                           (SELECT d.subject ->> 'chosen_profile' FROM gate_decisions d
+                            WHERE d.job_id = j.id AND d.gate = 'concept'
+                            ORDER BY d.decided_at DESC LIMIT 1) AS gate_profile,
                            (SELECT count(*) FROM gate_decisions d
                             WHERE d.job_id = j.id AND d.decision = 'regenerate'
                               AND (d.gate = 'concept' OR d.subject ? 'back_to_concept')) AS regenerations,
@@ -108,7 +113,7 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
         else:
             first_round = job.regenerations == 0
             staging = _staging(
-                staging_profile(job.requested_profile, job.suggested_profile, first_round),
+                staging_profile(job.gate_profile or job.requested_profile, job.suggested_profile, first_round),
                 ctx.settings.profiles_dir,
             )
             images = provider.generate_concepts(staged_prompt(job.prompt, staging), n, seed, ctx.workdir)

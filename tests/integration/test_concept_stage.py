@@ -6,6 +6,7 @@ the stage only needs images to exist, not to be real PNGs.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from uuid import UUID
 
@@ -229,3 +230,25 @@ def test_a_suggested_profile_does_not_stage_the_first_round(
 
     assert recording.prompts == ["a steel sword"]
     assert all("staging" not in c for c in job_row(engine, job_id).concept_paths)
+
+
+def test_a_profile_picked_at_a_regenerate_stages_the_next_round(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, job_id: UUID,
+    concept_task: UUID,
+) -> None:
+    """The requested vehicle drew wheels on a boat; the reviewer picked handheld (or
+    anything else) at the regenerate, and the next round follows that pick."""
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE jobs SET prompt = 'a steel sword', requested_profile = 'vehicle' WHERE id = :id"),
+                     {"id": job_id})
+        conn.execute(
+            text("INSERT INTO gate_decisions (job_id, gate, decision, reason, decided_by, subject) "
+                 "VALUES (:id, 'concept', 'regenerate', 'wrong kind', 'user', CAST(:s AS jsonb))"),
+            {"id": job_id, "s": json.dumps({"prompt": "a steel sword", "candidates": [], "chosen": None,
+                                            "chosen_profile": "handheld"})},
+        )
+    recording = RecordingProvider(provider)
+    run_concept(engine, settings, {"fixture": recording})
+
+    staging = "standing upright on its end, handle at the bottom, its whole length in view"
+    assert recording.prompts == [f"a steel sword, {staging}"]

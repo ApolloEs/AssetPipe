@@ -30,6 +30,7 @@ from assetpipe.gates.service import (
     ConceptDecision,
     preselected,
     selection_of,
+    wanted_profile,
 )
 from assetpipe.judge.core import Judgement
 
@@ -89,7 +90,7 @@ def rule(judgement: Judgement | None, error: str | None, s: Situation) -> Verdic
 def concept_situation(job: Row, **values) -> Situation:
     return Situation(
         mode=preselected(job.requested_mode, job.suggested_mode),
-        profile=preselected(job.requested_profile, job.suggested_profile),
+        profile=preselected(wanted_profile(job), job.suggested_profile),
         gate="concept", **values,
     )
 
@@ -105,7 +106,7 @@ def concept_decision(judgement: Judgement, job: Row) -> ConceptDecision:
     return ConceptDecision(
         decision="accept", reason=judgement.reason, chosen=chosen,
         mode=preselected(job.requested_mode, job.suggested_mode),
-        profile=preselected(job.requested_profile, job.suggested_profile),
+        profile=preselected(wanted_profile(job), job.suggested_profile),
     )
 
 

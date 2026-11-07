@@ -62,10 +62,17 @@ FRONT_CHOICES = (
 assert tuple(front for front, _ in FRONT_CHOICES) == FRONTS
 
 # What the concept gate reads of a job, to show it and to record what was shown
-CONCEPT_COLUMNS = """
+# gate_profile: the profile a person or the judge chose at this gate's last
+# regenerate or edit, which a new round's staging and the next pre-selection
+# follow (decision 0014). Read with FROM jobs, unaliased.
+GATE_PROFILE = """(SELECT d.subject ->> 'chosen_profile' FROM gate_decisions d
+                   WHERE d.job_id = jobs.id AND d.gate = 'concept'
+                   ORDER BY d.decided_at DESC LIMIT 1)"""
+CONCEPT_COLUMNS = f"""
     id, prompt, status, provider, concept_paths, concept_views, declared_size_meters, created_at,
     requested_mode, suggested_mode, requested_profile, suggested_profile,
-    suggestion_reason, classifier_status, classifier_version, gate_mode
+    suggestion_reason, classifier_status, classifier_version, gate_mode,
+    {GATE_PROFILE} AS gate_profile
 """
 
 
@@ -126,6 +133,12 @@ def preselected(requested: str | None, suggested: str | None) -> str | None:
     if requested and requested != "unspecified":
         return requested
     return suggested
+
+
+def wanted_profile(job: Row) -> str | None:
+    """The profile asked for so far: one chosen at the gate's last regenerate,
+    else the submitter's. The classifier's suggestion comes after both."""
+    return job.gate_profile or job.requested_profile
 
 
 def _clean_reason(decision: str, reason: str | None) -> str | None:
@@ -285,7 +298,7 @@ class Gates:
             raise Refused(f"the prompt must be at most {MAX_PROMPT} characters")
         decision_id = _record(
             conn, job_id=job_id, gate="concept", decision="regenerate", reason=reason, decided_by=decided_by,
-            subject=_concept_subject(job, chosen=None),
+            subject=_concept_subject(job, chosen=None, chosen_profile=self._round_profile(d.profile, job)),
         )
         new_round(conn, job_id, job.prompt, prompt)
         if prompt == job.prompt:
@@ -293,6 +306,19 @@ class Gates:
                 "regenerate: recorded. Only the seed changed: FLUX.2 [klein] varies little between seeds, "
                 "so amend the prompt or Edit a candidate to change what is drawn")
         return decision_id, None
+
+    def _round_profile(self, chosen: str | None, job: Row) -> str | None:
+        """The profile picked on the form when asking for a new round, kept so
+        the round is staged for it and the gate pre-selects it again. Empty
+        keeps the last one chosen at the gate; an unknown one is refused."""
+        chosen = (chosen or "").strip()
+        if not chosen:
+            return job.gate_profile
+        try:
+            load_profile(chosen, self.profiles_dir)
+        except ProfileError as exc:
+            raise Refused(str(exc)) from None
+        return chosen
 
     def _edit_concept(
         self, conn: Connection, job_id: UUID, job: Row, d: ConceptDecision, reason: str | None, decided_by: str,
@@ -311,7 +337,8 @@ class Gates:
         decision_id = _record(
             conn, job_id=job_id, gate="concept", decision="regenerate", decided_by=decided_by,
             reason=reason or f"edit: {instruction}",
-            subject={**_concept_subject(job, chosen=None), "edit": {"from": source, "instruction": instruction}},
+            subject={**_concept_subject(job, chosen=None, chosen_profile=self._round_profile(d.profile, job)),
+                     "edit": {"from": source, "instruction": instruction}},
         )
         new_round(conn, job_id, job.prompt, prompt)
         return decision_id

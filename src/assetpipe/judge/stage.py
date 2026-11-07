@@ -35,6 +35,7 @@ from assetpipe.gates.service import (
     NotFound,
     Refused,
     preselected,
+    wanted_profile,
 )
 from assetpipe.judge.apply import (
     APPLY,
@@ -77,7 +78,7 @@ def concept_case(job: Row, can_edit: bool, profiles_dir) -> ConceptCase:
     views = job.concept_views or {}
     return ConceptCase(
         prompt=job.prompt, size_m=float(job.declared_size_meters), can_edit=can_edit,
-        profile=profile_line(preselected(job.requested_profile, job.suggested_profile), profiles_dir),
+        profile=profile_line(preselected(wanted_profile(job), job.suggested_profile), profiles_dir),
         candidates=[Candidate(c["path"], tuple((v["view"], v["path"]) for v in views.get(c["path"]) or []))
                     for c in job.concept_paths or []],
     )

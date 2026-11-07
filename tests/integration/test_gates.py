@@ -487,3 +487,40 @@ def test_the_job_page_shows_the_chosen_front(client, engine: Engine, job_id: UUI
     decide(client, f"/gates/asset/{asset_part}", decision="accept", front="back")
     page = client.get(f"/jobs/{job_id}").get_data(as_text=True)
     assert "Front: the back view" in page and "front: the back view" in page
+
+
+# --- the profile picked at a regenerate (decision 0014) --------------------------------
+
+
+def test_a_regenerate_keeps_the_profile_picked_and_preselects_it_next_round(
+    client, engine: Engine, concept_job: UUID, candidates: list[dict]
+) -> None:
+    set_job(engine, concept_job, requested_profile="vehicle")
+    decide(client, f"/gates/concept/{concept_job}", decision="regenerate", reason="a boat has no wheels",
+           profile="prop")
+    assert one(engine, "SELECT subject FROM gate_decisions").subject["chosen_profile"] == "prop"
+
+    # The next round arrives: the gate pre-selects prop, not the requested vehicle
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE jobs SET status = 'CONCEPT_REVIEW', concept_paths = CAST(:c AS jsonb) "
+                          "WHERE id = :id"), {"c": json.dumps(candidates), "id": concept_job})
+    assert checked(client.get("/gates/concept").get_data(as_text=True), "profile") == ["prop"]
+
+
+def test_a_regenerate_without_a_profile_keeps_the_last_one_picked(
+    client, engine: Engine, concept_job: UUID, candidates: list[dict]
+) -> None:
+    url = f"/gates/concept/{concept_job}"
+    decide(client, url, decision="regenerate", reason="again", profile="small_item")
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE jobs SET status = 'CONCEPT_REVIEW', concept_paths = CAST(:c AS jsonb) "
+                          "WHERE id = :id"), {"c": json.dumps(candidates), "id": concept_job})
+    decide(client, url, decision="regenerate", reason="and again")
+    latest = one(engine, "SELECT subject FROM gate_decisions ORDER BY decided_at DESC LIMIT 1").subject
+    assert latest["chosen_profile"] == "small_item"
+
+
+def test_a_regenerate_with_an_unknown_profile_is_refused(client, engine: Engine, concept_job: UUID) -> None:
+    page = decide(client, f"/gates/concept/{concept_job}", decision="regenerate", reason="x", profile="spaceship")
+    assert "no profile named" in page and "spaceship" in page
+    assert rows(engine, "SELECT 1 FROM gate_decisions") == []
