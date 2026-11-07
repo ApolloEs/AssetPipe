@@ -7,8 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from assetpipe.config import PROJECT_ROOT
-from assetpipe.costs.prices import PricesError, TokenPrice, api_call_cost, parse_prices
+from assetpipe.costs.prices import TokenPrice, api_call_cost, load_prices
 from assetpipe.costs.report import Cost, Event, event_cost, make_session_cost, split_to_assets
 
 T0 = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
@@ -31,15 +30,8 @@ def test_an_unlisted_model_is_unpriced_never_guessed() -> None:
     assert detail == {"model": "unknown", "input_tokens": 500, "output_tokens": 40}
 
 
-@pytest.mark.parametrize("raw", ["- a list", "m: {input_per_mtok: 1}", "m: {input_per_mtok: x, output_per_mtok: 1}",
-                                 "m: {input_per_mtok: -1, output_per_mtok: 1}"])
-def test_a_malformed_prices_file_is_refused(raw: str) -> None:
-    with pytest.raises(PricesError):
-        parse_prices(raw)
-
-
-def test_the_shipped_prices_file_reads() -> None:
-    prices = parse_prices((PROJECT_ROOT / "prices.yaml").read_text(encoding="utf-8"))
+def test_the_shipped_models_file_prices_haiku() -> None:
+    prices = load_prices()
     assert prices["claude-haiku-5-5"] == TokenPrice(0.10, 0.50)
 
 

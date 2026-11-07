@@ -16,18 +16,13 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from assetpipe.contract.profile import Profile
+from assetpipe.llm.backends import Usage
+
+__all__ = ["MAX_REASON", "MODES", "Classifier", "ClassifierError", "Suggestion", "Usage", "checked"]
 
 MODES = ("single", "kit")
 # Shown to the reviewer beside the suggestion: one short sentence
 MAX_REASON = 300
-
-
-@dataclass(frozen=True)
-class Usage:
-    """What a paid call used, as the API reported it: priced from prices.yaml."""
-    model: str
-    input_tokens: int
-    output_tokens: int
 
 
 class ClassifierError(Exception):

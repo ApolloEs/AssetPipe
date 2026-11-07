@@ -47,7 +47,8 @@ class Settings:
     # The mode and profile classifier. With a key it asks Claude, without one
     # it matches profile keywords offline. Optional: the pipeline never needs it.
     anthropic_api_key: str | None = field(default=None, repr=False)
-    classifier_model: str = "claude-haiku-5-5"
+    # Every *_API_KEY variable, for the models models.yaml names (api_key_env)
+    llm_keys: Mapping[str, str] = field(default_factory=dict, repr=False)
 
     # Real generation on a rented GPU (gpu/, decision 0004). Without a URL only
     # the fixture provider exists.
@@ -146,7 +147,8 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         gltf_validator_bin=env.get("GLTF_VALIDATOR_BIN", "gltf_validator"),
         worker_id=env.get("WORKER_ID") or f"{socket.gethostname()}-{os.getpid()}",
         anthropic_api_key=env.get("ANTHROPIC_API_KEY", "").strip() or None,
-        classifier_model=env.get("CLASSIFIER_MODEL", "").strip() or "claude-haiku-5-5",
+        llm_keys={name: value.strip() for name, value in env.items()
+                  if name.endswith("_API_KEY") and value.strip()},
         gpu_url=env.get("GPU_URL", "").strip().rstrip("/") or None,
         trellis_pipeline_type=env.get("TRELLIS_PIPELINE_TYPE", "").strip() or "512",
         generated_output_licence=(

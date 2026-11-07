@@ -1,5 +1,5 @@
-"""The classifiers: keyword matching, the Haiku request and its strict parsing, and the choice
-between them. No test here reaches the network: Haiku gets a fake client."""
+"""The classifiers: keyword matching, the LLM request and its strict parsing, and the choice
+between them. No test here reaches the network: the Anthropic backend gets a fake client."""
 
 from __future__ import annotations
 
@@ -14,12 +14,16 @@ import pytest
 
 from assetpipe.classifier import build_classifier
 from assetpipe.classifier.base import MAX_REASON, ClassifierError, Usage
-from assetpipe.classifier.haiku import HaikuClassifier, system_prompt
 from assetpipe.classifier.keywords import KeywordClassifier
+from assetpipe.classifier.llm import LlmClassifier, system_prompt
 from assetpipe.config import PROJECT_ROOT, load_settings
 from assetpipe.contract.profile import list_profiles
+from assetpipe.llm.backends import AnthropicBackend
+from assetpipe.llm.config import load_models
 
 PROFILES = list_profiles(PROJECT_ROOT / "profiles")
+MODELS = load_models()
+TEMPLATE = MODELS.roles["classifier"].prompt_text
 REQUEST = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
 
 
@@ -65,7 +69,7 @@ def test_no_match_without_the_default_profile_fails() -> None:
         KeywordClassifier().classify("a glowing crystal", foliage_only)
 
 
-# --- haiku -----------------------------------------------------------------------
+# --- llm -------------------------------------------------------------------------
 
 
 class FakeMessages:
@@ -85,9 +89,10 @@ def reply(text: str, stop_reason: str = "end_turn") -> SimpleNamespace:
                            usage=SimpleNamespace(input_tokens=480, output_tokens=40))
 
 
-def haiku(answer: Any) -> tuple[HaikuClassifier, FakeMessages]:
+def haiku(answer: Any) -> tuple[LlmClassifier, FakeMessages]:
     messages = FakeMessages(answer)
-    return HaikuClassifier(SimpleNamespace(messages=messages)), messages  # type: ignore[arg-type]
+    backend = AnthropicBackend(SimpleNamespace(messages=messages), MODELS.models["haiku"])  # type: ignore[arg-type]
+    return LlmClassifier(backend, TEMPLATE, "v-test"), messages
 
 
 def answer(**values: Any) -> SimpleNamespace:
@@ -99,7 +104,7 @@ def test_haiku_parses_a_valid_reply() -> None:
     suggestion = classifier.classify("a pine tree", PROFILES)
     assert (suggestion.mode, suggestion.profile) == ("single", "foliage")
     assert suggestion.reason == "a pine is vegetation"  # whitespace folded for the gate
-    assert classifier.version == "claude-haiku-5-5+prompt-1"
+    assert classifier.version == "v-test"
 
 
 def test_haiku_sends_the_prompt_and_constrains_the_reply() -> None:
@@ -107,15 +112,17 @@ def test_haiku_sends_the_prompt_and_constrains_the_reply() -> None:
     classifier.classify("a pine tree", PROFILES)
     (call,) = messages.calls
     assert call["model"] == "claude-haiku-5-5"
-    assert "a pine tree" in call["messages"][0]["content"]
+    assert "a pine tree" in call["messages"][0]["content"][0]["text"]
     assert "temperature" not in call  # Haiku 5.5 refuses non-default sampling
+    assert call["thinking"] == {"type": "disabled"}  # a short, closed choice
+    assert call["output_config"]["effort"] == "low"
     schema = call["output_config"]["format"]["schema"]
     assert schema["properties"]["mode"]["enum"] == ["single", "kit"]
     assert schema["properties"]["profile"]["enum"] == ["foliage", "prop"]
 
 
 def test_the_system_prompt_lists_every_profile_and_the_single_bias() -> None:
-    prompt = system_prompt(PROFILES)
+    prompt = system_prompt(TEMPLATE, PROFILES)
     for profile in PROFILES:
         assert f"- {profile.name}: {profile.description}" in prompt
     assert 'When in doubt, choose "single"' in prompt
@@ -130,7 +137,7 @@ def test_the_system_prompt_lists_every_profile_and_the_single_bias() -> None:
         (reply("```json\n{}\n```"), "not JSON"),  # constrained output never wraps in a fence
         (reply("I think it is a tree"), "not JSON"),
         (reply('{"mode": "single", "profile": "prop"}'), "unexpected reply shape"),
-        (reply('["single", "prop", "x"]'), "unexpected reply shape"),
+        (reply('["single", "prop", "x"]'), "not a JSON object"),
         (reply("{}", stop_reason="max_tokens"), "stopped early: max_tokens"),
         (reply("{}", stop_reason="refusal"), "stopped early: refusal"),
     ],
@@ -178,10 +185,11 @@ def test_without_a_key_the_keyword_classifier_is_used() -> None:
     assert classifier.billed_as is None
 
 
-def test_with_a_key_haiku_is_used() -> None:
-    settings = load_settings({**BASE, "ANTHROPIC_API_KEY": "sk-ant-test", "CLASSIFIER_MODEL": "claude-x"})
+def test_with_a_key_the_classifier_role_is_used() -> None:
+    settings = load_settings({**BASE, "ANTHROPIC_API_KEY": "sk-ant-test"})
     classifier = build_classifier(settings)
-    assert classifier.version == "claude-x+prompt-1"
+    assert classifier.version == MODELS.version("classifier")
+    assert classifier.version.startswith("haiku@claude-haiku-5-5+classifier.md@")
     assert classifier.billed_as == "anthropic"
 
 

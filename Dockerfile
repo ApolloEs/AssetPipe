@@ -79,7 +79,8 @@ COPY README.md alembic.ini ./
 COPY src ./src
 COPY blender ./blender
 COPY profiles ./profiles
-COPY prices.yaml ./
+COPY models.yaml ./
+COPY prompts ./prompts
 COPY migrations ./migrations
 COPY fixtures ./fixtures
 # Installed editable (uv's default): config.PROJECT_ROOT is found from the

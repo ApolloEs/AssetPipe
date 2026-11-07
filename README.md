@@ -36,10 +36,22 @@ is accepted). Then decide at the concept gate and the asset gate in the browser.
 Every job is classified from its prompt alone, before any GPU work, beside the
 concept stage. It suggests a mode and a profile; the concept gate pre-selects
 what the submitter asked for, otherwise the suggestion, and a human confirms
-both. With `ANTHROPIC_API_KEY` set the worker asks `claude-haiku-5-5`; without
-one it matches the profiles' `keywords`. A failed classifier only means nothing
-is pre-selected. The dashboard shows how often each classifier version agreed
-with the gate.
+both. The worker asks the model `models.yaml` gives the `classifier` role
+(`claude-haiku-5-5` as shipped, with `prompts/classifier.md`) when that model's
+key is set; without one it matches the profiles' `keywords`. A failed classifier
+only means nothing is pre-selected. The dashboard shows how often each
+classifier version agreed with the gate.
+
+### Models and prompts
+
+`models.yaml` lists the models and gives each role one: `classifier`,
+`concept_judge` and `asset_judge`. A model is any Claude model (`backend:
+anthropic`) or anything that speaks `/chat/completions` (`backend:
+openai_compatible` with a `base_url`: OpenAI, OpenRouter, a local Ollama, vLLM
+or LM Studio), with its price. Each role's prompt is a file in `prompts/`. A
+role's version (model, prompt file and a hash of its text) is stored with every
+answer, so editing a prompt starts a new agreement record by itself. Restart the
+worker after an edit.
 
 ### What's in the browser
 
@@ -155,8 +167,8 @@ a while. Nobody has to type a rental command.
 session's $/h. A session's charge is vast.ai's credit before minus after. What
 it cost beyond its tasks' own time (boot, download, idle, storage) is shared
 among the jobs it served, by their GPU-seconds. A job's assets add up to the job,
-and a session's jobs to what it was charged. Classifier calls are priced from
-`prices.yaml`; a model missing there shows as unpriced.
+and a session's jobs to what it was charged. Classifier and judge calls are priced
+from `models.yaml`; a model without a price there shows as unpriced.
 
 Optional caps are unset by default, so no limit is written in code:
 `GPU_MAX_DPH`, `GPU_DAILY_BUDGET_USD` and `GPU_MAX_SESSION_HOURS`.

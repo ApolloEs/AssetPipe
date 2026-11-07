@@ -1,0 +1,68 @@
+# Which model each role uses, with which prompt, at what price
+# (assetpipe.llm.config). Read once per process: restart after an edit.
+#
+# models: any Claude model (backend: anthropic), or anything that speaks
+# /chat/completions (backend: openai_compatible, with a base_url): OpenAI,
+# OpenRouter, a local Ollama, vLLM or LM Studio.
+#   api_key_env  the variable holding its key. Claude reads ANTHROPIC_API_KEY
+#                when unset; an openai_compatible model without one sends none.
+#   thinking     Claude only: adaptive (the default), disabled (Haiku 5.5, at
+#                effort high or below) or between_tools (Sonnet 5.5, which
+#                refuses disabled). Opus 5.5 always thinks.
+#   effort       Claude only: low, medium, high, xhigh or max.
+#   price        US dollars per million tokens, written into each cost event
+#                when the call is made, so a later change never rewrites it.
+#                A model without one is recorded as unpriced, never guessed.
+#
+# roles: classifier, concept_judge and asset_judge. A role's version (model key,
+# model id, prompt file and a hash of the prompt's text) is stored with every
+# answer, so editing a prompt starts a new agreement record by itself.
+#   auto_threshold  the confidence a judge needs to decide alone in auto mode
+#   auto            false until you trust it: auto mode is offered only then
+#
+# Anthropic's list prices (prompts up to 100K tokens). Checked 7 Nov 2026.
+
+models:
+  haiku:
+    backend: anthropic
+    model: claude-haiku-5-5
+    thinking: disabled
+    effort: low
+    price: {input_per_mtok: 0.10, output_per_mtok: 0.50}
+
+  sonnet:
+    backend: anthropic
+    model: claude-sonnet-5-5
+    thinking: between_tools
+    effort: low
+    price: {input_per_mtok: 2.00, output_per_mtok: 10.00}
+
+  # A local vision model through Ollama, free to run:
+  # qwen-local:
+  #   backend: openai_compatible
+  #   base_url: http://host.docker.internal:11434/v1
+  #   model: qwen2.5vl:7b
+  #   price: {input_per_mtok: 0, output_per_mtok: 0}
+
+  # Through OpenRouter, with OPENROUTER_API_KEY in .env:
+  # gemini-flash:
+  #   backend: openai_compatible
+  #   base_url: https://openrouter.ai/api/v1
+  #   api_key_env: OPENROUTER_API_KEY
+  #   model: google/gemini-flash
+  #   price: {input_per_mtok: ..., output_per_mtok: ...}
+
+roles:
+  classifier:
+    model: haiku
+    prompt: prompts/classifier.md
+  concept_judge:
+    model: haiku
+    prompt: prompts/concept_judge.md
+    auto_threshold: 0.8
+    auto: false
+  asset_judge:
+    model: haiku
+    prompt: prompts/asset_judge.md
+    auto_threshold: 0.8
+    auto: false

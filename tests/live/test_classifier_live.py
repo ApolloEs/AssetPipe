@@ -1,4 +1,4 @@
-"""One real call to Claude: the request the Haiku classifier sends is accepted
+"""One real call to Claude: the request the classifier role sends is accepted
 and its reply parses. Costs money, so it runs only when asked for twice over:
 
     $env:ANTHROPIC_LIVE = "1"; uv run --env-file .env pytest tests/live -m anthropic -s
@@ -17,9 +17,8 @@ import pytest
 from assetpipe.classifier import build_classifier
 from assetpipe.config import PROJECT_ROOT, load_settings
 from assetpipe.contract.profile import list_profiles
-
-# claude-haiku-5-5 list price, USD per million tokens (prompts up to 100K tokens)
-PRICE_IN, PRICE_OUT = 0.10, 0.50
+from assetpipe.costs.prices import api_call_cost
+from assetpipe.llm.config import load_models
 
 pytestmark = [
     pytest.mark.anthropic,
@@ -30,20 +29,21 @@ pytestmark = [
 ]
 
 
-def test_a_pine_tree_is_classified_by_haiku() -> None:
+def test_a_pine_tree_is_classified() -> None:
     settings = load_settings({**os.environ, "DATABASE_URL": "postgresql+psycopg://unused/x"})
     classifier = build_classifier(settings)
-    assert classifier.version == f"{settings.classifier_model}+prompt-1"
+    assert classifier.version == load_models().version("classifier")
 
     # Keep the response, to report what the one call used
     responses: list[Any] = []
-    create = classifier._client.messages.create
+    client = classifier._backend._client
+    create = client.messages.create
 
     def recording_create(**kwargs: Any) -> Any:
         responses.append(create(**kwargs))
         return responses[-1]
 
-    classifier._client.messages.create = recording_create  # type: ignore[method-assign]
+    client.messages.create = recording_create  # type: ignore[method-assign]
 
     suggestion = classifier.classify(
         "a pine tree in a planter", list_profiles(PROJECT_ROOT / "profiles")
@@ -54,7 +54,8 @@ def test_a_pine_tree_is_classified_by_haiku() -> None:
 
     (response,) = responses
     usage = response.usage
-    cost = (usage.input_tokens * PRICE_IN + usage.output_tokens * PRICE_OUT) / 1_000_000
+    cost, _ = api_call_cost(response.model, usage.input_tokens, usage.output_tokens)
+    cost = cost or 0.0
     print(
         f"\n{response.model}: {usage.input_tokens} input + {usage.output_tokens} output tokens"
         f" = ${cost:.6f} at list price\nsuggestion: {suggestion}"

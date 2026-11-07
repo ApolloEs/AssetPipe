@@ -45,7 +45,14 @@ def test_every_problem_is_reported_at_once() -> None:
 def test_the_classifier_settings_default_to_offline() -> None:
     settings = load_settings(BASE)
     assert settings.anthropic_api_key is None
-    assert settings.classifier_model == "claude-haiku-5-5"
+    assert settings.llm_keys == {}
+
+
+def test_every_api_key_variable_is_offered_to_models_yaml() -> None:
+    settings = load_settings({**BASE, "ANTHROPIC_API_KEY": " sk-a ", "OPENROUTER_API_KEY": "sk-or",
+                              "EMPTY_API_KEY": " ", "HF_TOKEN": "hf"})
+    assert settings.llm_keys == {"ANTHROPIC_API_KEY": "sk-a", "OPENROUTER_API_KEY": "sk-or"}
+    assert "sk-or" not in repr(settings)
 
 
 def test_the_api_key_never_appears_in_repr() -> None:

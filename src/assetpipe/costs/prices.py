@@ -1,56 +1,21 @@
-"""What a paid API call costs, from prices.yaml at the project root.
+"""What a paid API call costs, from the prices in models.yaml.
 
-A model the file does not list is unpriced: its cost event keeps cost_usd
+A model the file does not price is unpriced: its cost event keeps cost_usd
 NULL and the page says so. A price is never guessed.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from functools import cache
-from pathlib import Path
 from typing import Any
 
-import yaml
+from assetpipe.llm.config import TokenPrice, load_models
 
-from assetpipe.config import PROJECT_ROOT
-
-PRICES_FILE = PROJECT_ROOT / "prices.yaml"
+__all__ = ["TokenPrice", "api_call_cost", "load_prices"]
 
 
-class PricesError(Exception):
-    """prices.yaml is malformed."""
-
-
-@dataclass(frozen=True)
-class TokenPrice:
-    input_per_mtok: float
-    output_per_mtok: float
-
-    def cost(self, input_tokens: int, output_tokens: int) -> float:
-        return (input_tokens * self.input_per_mtok + output_tokens * self.output_per_mtok) / 1_000_000
-
-
-def parse_prices(raw: str) -> dict[str, TokenPrice]:
-    data = yaml.safe_load(raw) or {}
-    if not isinstance(data, dict):
-        raise PricesError("prices.yaml must map model names to prices")
-    prices = {}
-    for model, entry in data.items():
-        try:
-            price = TokenPrice(float(entry["input_per_mtok"]), float(entry["output_per_mtok"]))
-        except (KeyError, TypeError, ValueError):
-            raise PricesError(f"{model}: needs numeric input_per_mtok and output_per_mtok") from None
-        if price.input_per_mtok < 0 or price.output_per_mtok < 0:
-            raise PricesError(f"{model}: a price cannot be negative")
-        prices[str(model)] = price
-    return prices
-
-
-@cache
-def load_prices(path: Path = PRICES_FILE) -> dict[str, TokenPrice]:
-    """Read once per process: a changed file takes effect at the next restart."""
-    return parse_prices(path.read_text(encoding="utf-8"))
+def load_prices() -> dict[str, TokenPrice]:
+    """Prices by model id. Read once per process: a changed file takes effect at the next restart."""
+    return load_models().prices()
 
 
 def api_call_cost(
