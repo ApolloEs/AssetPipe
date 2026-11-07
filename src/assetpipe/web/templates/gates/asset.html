@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_macros.html" import verdict %}
 {% block title %}Asset gate{% endblock %}
 
 {% block head %}
@@ -33,6 +34,15 @@
       <figcaption>Made from {{ images.get(part.source_image_path, 'the approved concept') }}</figcaption>
     </figure>
   </div>
+  {% if part.preview_paths %}
+  <div class="preview-views">
+    {% for path in part.preview_paths %}
+    <figure><img src="{{ url_for('files', stored=path) }}" alt="Raw mesh, {{ preview_views[loop.index0] }} view">
+      <figcaption>{{ preview_views[loop.index0] }}</figcaption></figure>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {{ verdict(verdicts[part.id], part.gate_mode) }}
 
   <form method="post" action="{{ url_for('gates.decide_asset', part_id=part.id) }}">
     <fieldset class="up">

@@ -30,6 +30,8 @@ from assetpipe.gates.service import (
     images_of_round,
     preselected,
 )
+from assetpipe.judge.core import PREVIEW_VIEWS
+from assetpipe.judge.stage import concept_round_key
 from assetpipe.web import services
 
 bp = Blueprint("gates", __name__, url_prefix="/gates")
@@ -60,6 +62,25 @@ def _last_decision(conn: Connection, job_id: UUID) -> Row | None:
     ).one_or_none()
 
 
+VERDICT_COLUMNS = """
+    version, status, error, decision, chosen, instruction, scores, confidence, flags, reason,
+    outcome, waiting_reason, created_at
+"""
+
+
+def _verdict(conn: Connection, *, job_id: UUID | None = None, part_id: UUID | None = None,
+             round_key: str | None) -> Row | None:
+    """The judge's latest judgement of what the gate shows now, if any."""
+    if round_key is None:
+        return None
+    owner = "part_job_id = :part AND gate = 'asset'" if part_id else "job_id = :job AND gate = 'concept'"
+    return conn.execute(
+        text(f"SELECT {VERDICT_COLUMNS} FROM judgements WHERE {owner} AND round_key = :key "
+             "ORDER BY created_at DESC LIMIT 1"),
+        {"job": job_id, "part": part_id, "key": round_key},
+    ).one_or_none()
+
+
 def _views_pending(conn: Connection, job_id: UUID) -> bool:
     return conn.execute(
         text("SELECT EXISTS (SELECT 1 FROM tasks WHERE job_id = :id AND stage = 'views' "
@@ -82,11 +103,14 @@ def concept_gate() -> str:
         ).all()
         last = {job.id: _last_decision(conn, job.id) for job in jobs}
         pending = {job.id: _views_pending(conn, job.id) for job in jobs}
+        verdicts = {job.id: _verdict(conn, job_id=job.id, round_key=concept_round_key(job.concept_paths))
+                    for job in jobs}
     return render_template(
         "gates/concept.html",
         jobs=jobs,
         last=last,
         pending=pending,
+        verdicts=verdicts,
         can_edit=can_edit,
         profiles=list_profiles(svc.settings.profiles_dir),
         preselected=preselected,
@@ -142,7 +166,7 @@ def asset_gate() -> str:
             text(
                 """
                 SELECT p.id, p.job_id, p.raw_mesh_path, p.raw_tri_count, p.raw_up_axis, p.source_image_path,
-                       p.mesh_generation, p.preview_paths,
+                       p.mesh_generation, p.preview_paths, j.gate_mode,
                        j.prompt, j.profile, j.provider, j.declared_size_meters, j.selected_concept_path,
                        j.concept_paths, j.concept_views
                 FROM part_jobs p JOIN jobs j ON j.id = p.job_id
@@ -151,9 +175,10 @@ def asset_gate() -> str:
                 """
             )
         ).all()
+        verdicts = {part.id: _verdict(conn, part_id=part.id, round_key=part.raw_mesh_path) for part in parts}
     return render_template(
         "gates/asset.html", parts=parts, up_choices=UP_CHOICES, images_of=images_of_round,
-        pipeline_types=PIPELINE_TYPES, can_edit=can_edit,
+        pipeline_types=PIPELINE_TYPES, can_edit=can_edit, verdicts=verdicts, preview_views=PREVIEW_VIEWS,
     )
 
 

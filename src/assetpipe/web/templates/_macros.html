@@ -22,3 +22,24 @@
 {% macro job_link(job_id, prompt) -%}
 <a href="{{ url_for('catalog.job', job_id=job_id) }}">{{ prompt | truncate(80) }}</a>
 {%- endmacro %}
+
+
+{# The judge's latest judgement of what a gate shows (decision 0012). #}
+{% macro verdict(v, gate_mode) -%}
+{% if v %}
+<p class="judge-verdict {{ v.outcome }}">
+  Judge <span class="mono">{{ v.version }}</span>:
+  {% if v.status == "ok" %}
+  <strong>{{ v.decision }}</strong>{% if v.instruction %}: <q>{{ v.instruction }}</q>{% endif %},
+  confidence {{ "%.2f" | format(v.confidence) }}{% if v.flags %}, flagged {{ v.flags | join(", ") | replace("_", " ") }}{% endif %}.
+  {{ v.reason }}
+  {% else %}
+  failed: {{ v.error }}
+  {% endif %}
+  {% if v.outcome == "waiting" %}<br><span class="muted">Waiting for you: {{ v.waiting_reason }}</span>
+  {% elif v.outcome == "suggested" %}<br><span class="muted">Suggested: pre-selected, confirm or change it.</span>{% endif %}
+</p>
+{% elif gate_mode and gate_mode != "manual" %}
+<p class="judge-verdict muted">Judge pending ({{ gate_mode }} mode).</p>
+{% endif %}
+{%- endmacro %}

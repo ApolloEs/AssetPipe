@@ -200,3 +200,12 @@ details.look-closer summary { cursor: pointer; color: var(--muted); }
   dl.facts div { flex-direction: column; gap: 0; }
   .tile-value { font-size: 22px; }
 }
+
+/* The judge at the gates (decision 0012) */
+.preview-views { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.preview-views figure { margin: 0; }
+.preview-views img { width: 160px; height: 160px; object-fit: contain; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+.preview-views figcaption { font-size: 12px; text-align: center; }
+.judge-verdict { border-left: 3px solid var(--accent); padding: 4px 10px; margin: 8px 0; }
+.judge-verdict.waiting { border-left-color: var(--warn); }
+.judge-verdict.stale { opacity: 0.6; }

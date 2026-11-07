@@ -306,3 +306,22 @@ def test_a_doubtful_suggestion_is_never_applied_by_the_timeout(
     (row,) = judgements(engine, job_id)
     assert row.outcome == "waiting" and "flagged: cropped" in row.waiting_reason  # never due again
     assert scalar(engine, "SELECT status FROM jobs WHERE id = :id", id=job_id) == "CONCEPT_REVIEW"
+
+
+# --- in the browser ---------------------------------------------------------------
+
+
+def test_the_gate_preselects_the_judges_pick_and_the_dashboard_counts_your_agreement(
+    engine: Engine, settings: Settings, job_id: UUID, fake_fixture_provider, client,
+) -> None:
+    at_concept_gate(engine, job_id, "suggest")
+    run_judge(engine, settings, FakeJudge(judgement()), fake_fixture_provider, job_id)
+    page = client.get("/gates/concept").get_data(as_text=True)
+    assert 'name="chosen" value="1" checked' in page  # the second candidate, as judged
+    assert "the second shows the whole crate" in page and "Suggested: pre-selected" in page
+
+    response = client.post(f"/gates/concept/{job_id}",
+                           data={"decision": "accept", "chosen": "1", "mode": "single", "profile": "prop"})
+    assert response.status_code == 303
+    dashboard = client.get("/dashboard").get_data(as_text=True)
+    assert "Judge agreement" in dashboard and "concept gate: accept or not 1 of 1" in dashboard

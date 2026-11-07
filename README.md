@@ -53,6 +53,30 @@ role's version (model, prompt file and a hash of its text) is stored with every
 answer, so editing a prompt starts a new agreement record by itself. Restart the
 worker after an edit.
 
+### The judge at the gates (decision 0012)
+
+Each job has a gate mode, chosen on New job (`GATE_MODE` by default):
+- **manual:** you decide, as before.
+- **suggest:** the judge's choice is pre-selected and its reason shown; you
+  confirm. If nobody has decided when the rented GPU's gate grace runs out,
+  its confident, unflagged suggestions are applied, so the rental keeps working.
+- **auto:** the judge decides when confident and unflagged. It waits for you
+  otherwise, and the gate says why. Auto is offered only for a judge you
+  switched on (`auto: true` in `models.yaml`).
+
+The judge never kills a job or rejects an asset. It may regenerate on its own
+at most `JUDGE_MAX_REGENERATES` times per gate (default 1). The asset judge
+sees four views of the raw mesh, which the asset gate shows too.
+
+Before trusting a judge, replay your own past decisions through it (paid; the
+report goes to `storage/eval/`):
+
+    uv run --env-file .env python -m assetpipe.judge.eval --role concept_judge --model haiku
+    uv run --env-file .env python -m assetpipe.judge.eval --role asset_judge --model sonnet --limit 20
+
+The dashboard counts how often you agreed with each judge version in suggest
+mode.
+
 ### What's in the browser
 
 - **Dashboard** (`/`): what waits at each gate, queue depth per stage, which

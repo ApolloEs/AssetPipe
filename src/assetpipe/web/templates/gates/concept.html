@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import when %}
+{% from "_macros.html" import when, verdict %}
 {% block title %}Concept gate{% endblock %}
 
 {% block head %}
@@ -19,6 +19,8 @@
 {% set profile_pick = preselected(job.requested_profile, job.suggested_profile) %}
 {% set editing = can_edit(job.provider) %}
 {% set d = last[job.id] %}
+{% set v = verdicts[job.id] %}
+{% set judged = v.chosen if v and v.status == "ok" and v.decision in ("accept", "edit") else none %}
 <article class="card">
   <header class="card-head">
     <h2>{{ job.prompt }}</h2>
@@ -47,16 +49,17 @@
       {% set views = (job.concept_views or {}).get(candidate.path) %}
       <div class="candidate-group">
         <label class="candidate">
-          <input type="radio" name="chosen" value="{{ i }}">
+          <input type="radio" name="chosen" value="{{ i }}" {% if judged == candidate.path %}checked{% endif %}>
           <img src="{{ url_for('files', stored=candidate.path) }}" alt="Candidate {{ loop.index }}">
           <span class="mono">seed {{ candidate.seed }}</span>
+          {% if v and v.scores and candidate.path in v.scores %}<span class="tag">judge {{ "%g" | format(v.scores[candidate.path]) }}/10</span>{% endif %}
         </label>
         {% if views %}
-          {% for v in views %}
+          {% for view in views %}
           <label class="candidate candidate-view">
-            <input type="radio" name="chosen" value="{{ i }}:{{ v.view }}">
-            <img src="{{ url_for('files', stored=v.path) }}" alt="Candidate {{ i + 1 }} from the {{ v.view }}">
-            <span>{{ v.view }}</span>
+            <input type="radio" name="chosen" value="{{ i }}:{{ view.view }}" {% if judged == view.path %}checked{% endif %}>
+            <img src="{{ url_for('files', stored=view.path) }}" alt="Candidate {{ i + 1 }} from the {{ view.view }}">
+            <span>{{ view.view }}</span>
           </label>
           {% endfor %}
         {% elif views is not none %}
@@ -80,6 +83,7 @@
       Suggestion pending.
       {% endif %}
     </p>
+    {{ verdict(v, job.gate_mode) }}
 
     {# Pre-selected with what was requested, otherwise the suggestion; never silently defaulted. #}
     <fieldset class="mode">
@@ -107,7 +111,8 @@
 
     {% if editing %}
     <label class="field">Edit the chosen image <span class="hint">what to change, e.g. "all eight legs clearly visible, spread out"; four new candidates are redrawn from it</span>
-      <input type="text" name="instruction" maxlength="500">
+      <input type="text" name="instruction" maxlength="500"
+             value="{{ v.instruction if v and v.decision == 'edit' and v.instruction else '' }}">
     </label>
     {% endif %}
     <label class="field">Reason <span class="hint">required for Regenerate and Kill; recorded, not sent to the generator</span>

@@ -149,6 +149,7 @@ def job(job_id: UUID) -> str:
             job=job,
             cancellable=job.status in ACTIVE,
             decisions=_decisions(conn, job_id),
+            judgements=_judgements(conn, job_id),
             cost=_cost(conn, job_id),
             money=money,
             sessions=session_costs(conn, money.total.sessions) if money.total.sessions else [],
@@ -166,6 +167,21 @@ def _decisions(conn: Connection, job_id: UUID) -> list[Any]:
                    subject, part_job_id
             FROM gate_decisions WHERE job_id = :id
             ORDER BY decided_at
+            """
+        ),
+        {"id": job_id},
+    ).all()
+
+
+def _judgements(conn: Connection, job_id: UUID) -> list[Any]:
+    """Every judge call for the job: what it answered, what it cost, what happened to it."""
+    return conn.execute(
+        text(
+            """
+            SELECT gate, version, status, error, decision, confidence, flags, reason,
+                   outcome, waiting_reason, cost_usd, created_at
+            FROM judgements WHERE job_id = :id
+            ORDER BY created_at
             """
         ),
         {"id": job_id},

@@ -203,6 +203,27 @@
     {% else %}{{ p.hits }} of {{ p.n }}, too few to report{% endif %}</p>
 </section>
 
+{% if judge.calls %}
+<section class="card" aria-labelledby="judge-h">
+  <h2 id="judge-h">Judge agreement</h2>
+  <p class="lead">On the rounds you decided after the judge answered: how often you decided as it judged. A rate is shown from {{ min_reported }} rounds. Switch auto on per judge in <span class="mono">models.yaml</span> once a version has earned it.</p>
+  {% macro round_rate(rate) %}{% if rate.percent is not none %}<strong>{{ "%.0f" | format(rate.percent) }}%</strong> of {{ rate.n }}{% else %}{{ rate.hits }} of {{ rate.n }}, too few to report{% endif %}{% endmacro %}
+  {% if judge.versions %}
+  <ul class="rates">
+    {% for version, gate, agreed, same in judge.versions %}
+    <li><span class="mono">{{ version }}</span>, {{ gate }} gate: accept or not {{ round_rate(agreed) }}{% if same %}; same image {{ round_rate(same) }}{% endif %}</li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="empty">You have not decided a round the judge answered yet.</p>
+  {% endif %}
+  <p class="meta">
+    {% for outcome, n in judge.outcomes | dictsort %}<span>{{ outcome | replace('_', ' ') }}: {{ n }}</span>{% endfor %}
+    <span>spend: ${{ "%.4f" | format(judge.spend) }} over {{ judge.calls }} calls</span>
+  </p>
+</section>
+{% endif %}
+
 <section class="card" aria-labelledby="recent-h">
   <h2 id="recent-h">Recent jobs</h2>
   {% if recent_jobs %}

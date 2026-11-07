@@ -67,6 +67,7 @@ def dashboard() -> str:
             "dead_tasks": _dead_tasks(conn),
             "clauses": clauses,
             "classifier": _classifier(conn),
+            "judge": _judge(conn),
             "recent_jobs": _recent_jobs(conn),
             "cost": _cost(conn),
             "gpu": _gpu(conn, svc.settings) if svc.settings.gpu_manager_url else None,
@@ -227,6 +228,51 @@ def _clause_results(conn: Connection) -> list[dict[str, Any]]:
          "label": f"{row['clause']} (LOD1+)" if row["lower_levels"] else row["clause"]}
         for row in rows
     ]
+
+
+def _judge(conn: Connection) -> dict[str, Any]:
+    """The judge per version and gate (decision 0012): how often you decided as it
+    judged, on the rounds you decided yourself after it answered (suggest mode,
+    or auto when it waited for you); and what it decided alone, and its spend.
+
+    Accept or not: its accept against yours (its edit and regenerate, and your
+    edit, regenerate, back, kill or reject, all mean "not as it is"). Same pick:
+    when both accepted at the concept gate, the same image.
+    """
+    by_version = conn.execute(
+        text(
+            """
+            SELECT g.version, g.gate, count(*) AS n,
+                   count(*) FILTER (WHERE (g.decision = 'accept') = (d.decision = 'accept')) AS agreed,
+                   count(*) FILTER (WHERE g.decision = 'accept' AND d.decision = 'accept') AS both_accepted,
+                   count(*) FILTER (WHERE g.decision = 'accept' AND d.decision = 'accept'
+                                      AND g.chosen = d.subject ->> 'chosen') AS same_pick
+            FROM judgements g
+            JOIN LATERAL (
+                SELECT decision, subject, decided_by FROM gate_decisions d
+                WHERE d.job_id = g.job_id AND d.gate = g.gate
+                  AND (g.part_job_id IS NULL OR d.part_job_id = g.part_job_id)
+                  AND d.decided_at >= g.created_at
+                ORDER BY d.decided_at LIMIT 1
+            ) d ON true
+            WHERE g.status = 'ok' AND g.outcome IN ('suggested', 'waiting') AND d.decided_by = 'user'
+            GROUP BY g.version, g.gate
+            ORDER BY g.version, g.gate
+            """
+        )
+    ).all()
+    outcomes = dict(conn.execute(text("SELECT outcome, count(*) FROM judgements GROUP BY 1")).all())
+    spend = conn.execute(text("SELECT coalesce(sum(cost_usd), 0), count(*) FROM judgements")).one()
+    return {
+        "versions": [
+            (row.version, row.gate, Rate(row.agreed, row.n),
+             Rate(row.same_pick, row.both_accepted) if row.gate == "concept" else None)
+            for row in by_version
+        ],
+        "outcomes": outcomes,
+        "spend": float(spend[0]),
+        "calls": spend[1],
+    }
 
 
 def _classifier(conn: Connection) -> dict[str, Any]:
