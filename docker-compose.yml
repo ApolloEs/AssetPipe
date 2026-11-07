@@ -17,6 +17,12 @@ x-app-env: &app-env
   # Optional, read by the worker's classifier. Empty: the offline keyword
   # classifier suggests instead, and nothing leaves the machine.
   ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  # A model in models.yaml with api_key_env reads that variable: pass it here
+  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+  # The judge at the gates (decision 0012): a new job's default gate mode, and
+  # how often the judge may regenerate on its own at one gate
+  GATE_MODE: ${GATE_MODE:-manual}
+  JUDGE_MAX_REGENERATES: ${JUDGE_MAX_REGENERATES:-1}
   # Real generation (decisions 0004, 0007). Empty GPU_URL: only the fixture
   # provider. With the gpu profile, set GPU_URL=http://gpu-manager:8100 and
   # GPU_MANAGER_URL=http://gpu-manager:8101 in .env.
