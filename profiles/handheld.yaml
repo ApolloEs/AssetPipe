@@ -1,0 +1,32 @@
+# Contract profile: an item held in one hand by a handle (sword, axe, torch).
+# It stands upright, handle down, and its origin is the middle of the grip, so
+# an engine attaches it to a hand without an offset. Normalize finds the grip
+# as the narrowest band in the lower part of the item; with no clear handle it
+# falls back to the base, and a warning (A1g) says so (decision 0014).
+
+name: handheld
+description: Item held in one hand by a handle (sword, axe, hammer, torch), standing handle down, up to 8k triangles
+
+up_axis: "+Y"        # the glTF convention: the head or blade points up
+forward_axis: "+Z"   # the glTF front: the striking side faces +Z
+origin: grip         # the middle of the handle
+
+max_triangles: 8000
+max_texture_size: 2048
+texture_size: 1024      # what normalize bakes; at most max_texture_size
+max_file_bytes: 4194304 # 4 MiB; exceeding it is a warning, not a failure
+# Three levels: 1024, 512, 256.
+lods: [1.0, 0.5, 0.25]
+
+front_required: true
+
+# Appended to the concept prompt when the job asks for this profile: the grip
+# search expects the handle at the bottom.
+staging: "standing upright on its end, handle at the bottom, its whole length in view"
+
+keywords: [sword, axe, hammer, dagger, knife, mace, spear, staff, wand, torch,
+           club, pickaxe, shovel, pistol, rifle, bow, umbrella, scepter, flashlight, knives]
+
+generation:
+  trellis2:
+    pipeline_type: "512"

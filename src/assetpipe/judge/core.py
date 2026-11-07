@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from assetpipe.contract.profile import FRONTS, ProfileError, load_profile
 from assetpipe.llm.backends import Backend, Content, Image, LlmError, Usage
 
 CONCEPT_DECISIONS = ("accept", "edit", "regenerate")
@@ -33,7 +34,7 @@ CONCEPT_FLAGS = ("off_prompt", "several_objects", "cropped", "busy_background", 
                  "unclear_shape", "thin_parts", "other")
 ASSET_FLAGS = ("missing_parts", "loose_parts", "holes", "wrong_shape", "upside_down", "thin_parts_lost",
                "texture_wrong", "other")
-PREVIEW_VIEWS = ("front", "right", "back", "left")  # the order the preview renders them
+PREVIEW_VIEWS = FRONTS  # the order the preview renders them; the judge names the front by one
 MAX_REASON = 500
 MAX_INSTRUCTION = 300
 TIMEOUT_SECONDS = 120.0
@@ -79,6 +80,7 @@ class Judgement:
     chosen: str | None = None  # stored path of the chosen image (concept accept or edit)
     instruction: str | None = None  # concept edit
     scores: dict[str, float] = field(default_factory=dict)  # concept: stored candidate path -> 0..10
+    front: str | None = None  # asset: the preview view showing the front; None when it can't tell
     usage: Usage | None = None
 
 
@@ -122,6 +124,19 @@ def concept_schema(case: ConceptCase) -> dict[str, Any]:
         "required": ["decision", "chosen", "instruction", "scores", "confidence", "flags", "reason"],
         "additionalProperties": False,
     }
+
+
+def profile_line(name: str | None, profiles_dir: Path) -> str | None:
+    """The profile as the judge reads it: its name and description, and whether
+    its front must be named (decision 0014). None when unknown or since removed."""
+    if not name:
+        return None
+    try:
+        profile = load_profile(name, profiles_dir)
+    except ProfileError:
+        return None
+    line = f"{name}: {profile.description}"
+    return line + " (its front matters: name the view that shows it)" if profile.front_required else line
 
 
 def _facts(prompt: str, size_m: float, profile: str | None) -> str:
@@ -187,11 +202,13 @@ def asset_schema() -> dict[str, Any]:
         "type": "object",
         "properties": {
             "decision": {"type": "string", "enum": list(ASSET_DECISIONS)},
+            # Which view shows the front ("" when it can't tell): decision 0014
+            "front": {"type": "string", "enum": [*PREVIEW_VIEWS, ""]},
             "confidence": {"type": "number"},
             "flags": {"type": "array", "items": {"type": "string", "enum": list(ASSET_FLAGS)}},
             "reason": {"type": "string"},
         },
-        "required": ["decision", "confidence", "flags", "reason"],
+        "required": ["decision", "front", "confidence", "flags", "reason"],
         "additionalProperties": False,
     }
 
@@ -210,11 +227,14 @@ def parse_asset(data: dict[str, Any], usage: Usage | None) -> Judgement:
     def refuse(message: str) -> JudgeError:
         return JudgeError(message, billed=True, usage=usage)
 
-    _expect_keys(data, {"decision", "confidence", "flags", "reason"}, refuse)
+    _expect_keys(data, {"decision", "front", "confidence", "flags", "reason"}, refuse)
     if data["decision"] not in ASSET_DECISIONS:
         raise refuse(f"decision {data['decision']!r} is not allowed here")
+    front = data["front"] or None
+    if front is not None and front not in PREVIEW_VIEWS:
+        raise refuse(f"front must be one of {', '.join(PREVIEW_VIEWS)} or empty, got {front!r}")
     return Judgement(
-        decision=data["decision"], confidence=_confidence(data["confidence"], refuse),
+        decision=data["decision"], front=front, confidence=_confidence(data["confidence"], refuse),
         flags=_flags(data["flags"], ASSET_FLAGS, refuse), reason=_reason(data["reason"], refuse), usage=usage,
     )
 

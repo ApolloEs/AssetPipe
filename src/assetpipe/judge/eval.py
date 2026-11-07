@@ -38,7 +38,6 @@ from typing import Any
 from sqlalchemy import Engine, text
 
 from assetpipe.config import Settings, get_settings
-from assetpipe.contract.profile import ProfileError, load_profile
 from assetpipe.costs.prices import api_call_cost
 from assetpipe.judge import build_judge
 from assetpipe.judge.core import (
@@ -48,6 +47,7 @@ from assetpipe.judge.core import (
     Judge,
     JudgeError,
     Judgement,
+    profile_line,
 )
 from assetpipe.llm.config import load_models
 from assetpipe.stages.normalize import blender_command, blender_executable
@@ -68,6 +68,7 @@ class Case:
     human_note: str  # your decision and reason, for the report
     concept: ConceptCase | None = None
     asset: AssetCase | None = None
+    human_front: str | None = None  # asset: the front you chose on accept (since decision 0014)
 
 
 @dataclass
@@ -90,6 +91,8 @@ class Summary:
     caught: int = 0  # of you_refused, the judge refused too
     would_auto: int = 0  # confident and unflagged
     would_auto_agreed: int = 0  # of would_auto, fully agreed (and the same pick)
+    front_cases: int = 0  # asset only: of both_accepted, those where you chose a front
+    same_front: int = 0  # of front_cases, the judge named the same view
     cost_usd: float = 0.0
     unpriced: int = 0
     seconds: float = 0.0
@@ -143,6 +146,9 @@ def summarise(outcomes: Iterable[Outcome], threshold: float) -> Summary:
         if yours != NONE and theirs != NONE:
             summary.both_accepted += 1
             summary.same_pick += full
+            if case.asset is not None and case.human_front:
+                summary.front_cases += 1
+                summary.same_front += judgement.front == case.human_front
         if yours == NONE:
             summary.you_refused += 1
             summary.caught += theirs == NONE
@@ -153,15 +159,6 @@ def summarise(outcomes: Iterable[Outcome], threshold: float) -> Summary:
 
 
 # --- reading the decisions --------------------------------------------------------
-
-
-def _profile_line(name: str | None, settings: Settings) -> str | None:
-    if not name:
-        return None
-    try:
-        return f"{name}: {load_profile(name, settings.profiles_dir).description}"
-    except ProfileError:
-        return None
 
 
 def _exists(settings: Settings, paths: Iterable[str]) -> bool:
@@ -202,7 +199,7 @@ def concept_cases(engine: Engine, settings: Settings, provider: str, can_edit: b
             human_note=f"{decision}: {row.reason or ''}".strip(" :"),
             concept=ConceptCase(prompt=subject.get("prompt", ""), size_m=float(row.declared_size_meters),
                                 candidates=candidates, can_edit=can_edit,
-                                profile=_profile_line(profile, settings)),
+                                profile=profile_line(profile, settings.profiles_dir)),
         ))
     return cases, skipped
 
@@ -257,7 +254,8 @@ def asset_cases(engine: Engine, settings: Settings, provider: str) -> tuple[list
             decision_id=str(row.id), human=asset_label(row.decision),
             human_note=f"{decision}: {row.reason or ''}".strip(" :"),
             asset=AssetCase(prompt=row.prompt, size_m=float(row.declared_size_meters), source=source,
-                            views=views, profile=_profile_line(row.profile, settings)),
+                            views=views, profile=profile_line(row.profile, settings.profiles_dir)),
+            human_front=subject.get("front") if row.decision == "accept" else None,
         ))
     return cases, skipped
 
@@ -298,6 +296,8 @@ def summary_lines(role: str, version: str, summary: Summary, threshold: float, s
     ]
     if role == "concept_judge":
         lines.append(f"  same candidate, when both accepted: {_rate(s.same_pick, s.both_accepted)}")
+    elif s.front_cases:
+        lines.append(f"  same front, when both accepted:  {_rate(s.same_front, s.front_cases)}")
     lines += [
         f"  you refused, it refused too:    {_rate(s.caught, s.you_refused)}",
         (f"  would decide alone (confidence >= {threshold:g}, no flags): {_rate(s.would_auto, answered)},"

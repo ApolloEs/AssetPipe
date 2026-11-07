@@ -16,6 +16,8 @@ through job.json, written by stages/normalize.py:
       "result": "result.json",             written here on success
       "declared_size_meters": 1.8,         longest bounding-box side, in metres
       "up_axis": "+Z",                     where "up" points in the raw file (glTF axes)
+      "front": "right",                    optional: the preview view showing the front;
+                                           that side is turned to face the profile's forward
       "profile": {"up_axis": "+Y", "origin": "base_center", "max_triangles": 20000,
                   "lods": [1.0, 0.5, 0.25], ...},
       "diagnose": true                     optional: topology after every operation, in result.json
@@ -555,11 +557,143 @@ def scale_to_size(obj: bpy.types.Object, size: float) -> Matrix:
     return matrix
 
 
-def place_origin(obj: bpy.types.Object, rule: str, up: Vector) -> Matrix:
-    """Move the geometry so the profile's origin point lands on (0, 0, 0)."""
+# Which preview view shows the front -> the quarter turn about up that brings
+# that side round to face the profile's forward (decision 0014). The preview's
+# camera orbits counter-clockwise seen from above, starting at the forward
+# side (blender/turntable.py), so the right view's side is a quarter turn on.
+FRONT_TURNS = {"front": 0.0, "right": -90.0, "back": 180.0, "left": 90.0}
+
+
+def turn_front(obj: bpy.types.Object, front: str | None, up: Vector) -> Matrix:
+    """Turn about up so the side the reviewer chose faces forward. None: as generated."""
+    if front not in (None, *FRONT_TURNS):
+        raise RuntimeError(f"unknown front {front!r}")
+    matrix = Matrix.Rotation(math.radians(FRONT_TURNS.get(front or "front", 0.0)), 4, up)
+    obj.data.transform(matrix)
+    return matrix
+
+
+# --- the grip (decision 0014) ---------------------------------------------------------
+# A copy of src/assetpipe/contract/grip.py, which A1 judges with: this script
+# cannot import the package, so tests/unit/test_grip.py runs both.
+
+GRIP_BANDS = 32
+GRIP_LOWER_SHARE = 0.6
+GRIP_RUN_SLACK = 1.25
+GRIP_CLEAR_RATIO = 0.7
+GRIP_MIN_BANDS = 3
+
+
+def grip_band(vertices, edges, up_index: int, up_sign: float) -> dict | None:
+    """The grip band of an upright item, or None for a mesh with no height.
+
+    up_index and up_sign name the up axis (1, +1.0 for +Y). Heights are along
+    up; "centre" is the cross-section's centre on the other two axes, in
+    index order. Every number is in the mesh's own units.
+    """
+    v = np.asarray(vertices, dtype=np.float64).reshape(-1, 3)
+    e = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    if len(v) == 0 or len(e) == 0:
+        return None
+    across = [i for i in range(3) if i != up_index]
+    h = up_sign * v[:, up_index]
+    low, high = float(h.min()), float(h.max())
+    span = high - low
+    if span <= 0:
+        return None
+    step = span / GRIP_BANDS
+    ha, hb = h[e[:, 0]], h[e[:, 1]]
+    pa, pb = v[e[:, 0]][:, across], v[e[:, 1]][:, across]
+
+    def section(z: float):
+        """The cross-section's bounding box at height z: (low corner, high corner), or None."""
+        crossing = ((ha - z) * (hb - z) <= 0) & (ha != hb)
+        if not crossing.any():
+            return None
+        t = (z - ha[crossing]) / (hb[crossing] - ha[crossing])
+        points = pa[crossing] + t[:, None] * (pb[crossing] - pa[crossing])
+        return points.min(axis=0), points.max(axis=0)
+
+    widths = np.full(GRIP_BANDS, np.inf)
+    for k in range(GRIP_BANDS):
+        box = section(low + (k + 0.5) * step)
+        if box is not None:
+            widths[k] = float((box[1] - box[0]).max())
+    finite = widths[np.isfinite(widths)]
+    if len(finite) == 0:
+        return None
+    widest = float(finite.max())
+    scores = np.array([widths[max(0, k - 1) : k + 2].max() for k in range(GRIP_BANDS)])
+
+    lower = max(1, int(GRIP_LOWER_SHARE * GRIP_BANDS))
+    best = int(np.argmin(scores[:lower]))
+    narrowest = float(scores[best])
+    start = end = best
+    limit = GRIP_RUN_SLACK * narrowest
+    while start > 0 and widths[start - 1] <= limit:
+        start -= 1
+    while end + 1 < lower and widths[end + 1] <= limit:
+        end += 1
+
+    band_low, band_high = low + start * step, low + (end + 1) * step
+    height = (band_low + band_high) / 2
+    box = section(height) or section(low + (best + 0.5) * step)
+    centre = (box[0] + box[1]) / 2 if box is not None else np.zeros(2)
+    return {
+        "low": band_low,
+        "high": band_high,
+        "height": height,
+        "centre": [float(c) for c in centre],
+        "width": narrowest,
+        "widest": widest,
+        "ratio": narrowest / widest if widest > 0 else 1.0,
+        "bands": end - start + 1,
+        "step": step,
+    }
+
+
+def grip_found(band: dict | None) -> bool:
+    """Whether a band is a clear handle, narrow and long enough to hold."""
+    return band is not None and band["ratio"] <= GRIP_CLEAR_RATIO and band["bands"] >= GRIP_MIN_BANDS
+
+
+def grip_anchor(obj: bpy.types.Object, up: Vector, report: dict) -> Vector | None:
+    """The middle of the handle, or None when there is no clear one."""
+    mesh = obj.data
+    vertices = np.empty(len(mesh.vertices) * 3)
+    mesh.vertices.foreach_get("co", vertices)
+    edges = np.empty(len(mesh.edges) * 2, dtype=np.int32)
+    mesh.edges.foreach_get("vertices", edges)
+    index = max(range(3), key=lambda i: abs(up[i]))
+    sign = 1.0 if up[index] > 0 else -1.0
+    band = grip_band(vertices.reshape(-1, 3), edges.reshape(-1, 2), index, sign)
+    found = grip_found(band)
+    report["grip"] = {"found": found, **({k: round(v, 6) if isinstance(v, float) else v
+                                          for k, v in band.items()} if band else {})}
+    if not found:
+        return None
+    anchor = Vector((0.0, 0.0, 0.0))
+    anchor[index] = sign * band["height"]
+    for i, value in zip((i for i in range(3) if i != index), band["centre"], strict=True):
+        anchor[i] = value
+    return anchor
+
+
+def place_origin(obj: bpy.types.Object, rule: str, up: Vector, report: dict | None = None) -> Matrix:
+    """Move the geometry so the profile's origin point lands on (0, 0, 0).
+
+    grip falls back to base_center when the item has no clear handle; the
+    report says which was used.
+    """
+    anchor = None
+    if rule == "grip":
+        anchor = grip_anchor(obj, up, report if report is not None else {})
+        rule = "grip" if anchor is not None else "base_center"
     low, high = bounds(obj)
     centre = (low + high) / 2
-    if rule == "bounds_center":
+    if rule == "grip":
+        pass  # anchor found above
+    elif rule == "bounds_center":
         anchor = centre
     elif rule == "base_center":
         # The bounding box's lowest face along "up", at its centre.
@@ -1074,10 +1208,12 @@ def run(job: dict) -> dict:
     decimation = decimate(obj, profile["max_triangles"], record)
     record("decimate")
     # Placement is decided on the asset; the source follows each move exactly.
+    placement: dict = {}
     for step in (
         lambda: orient(obj, job["up_axis"], profile["up_axis"]),
+        lambda: turn_front(obj, job.get("front"), axis_vector(profile["up_axis"])),
         lambda: scale_to_size(obj, size),
-        lambda: place_origin(obj, profile["origin"], axis_vector(profile["up_axis"])),
+        lambda: place_origin(obj, profile["origin"], axis_vector(profile["up_axis"]), placement),
     ):
         source.data.transform(step())
     slivers_removed = final_cleanup(obj, size)
@@ -1131,6 +1267,8 @@ def run(job: dict) -> dict:
         # The levels made after LOD0, in order; fewer than asked for when the
         # floor ended the chain early.
         "lods": [made for _, made in levels],
+        "front": job.get("front"),
+        **placement,  # the grip band, for a grip origin
         **cleaned,
         **({"diagnosis": diagnosis} if job.get("diagnose") else {}),
     }

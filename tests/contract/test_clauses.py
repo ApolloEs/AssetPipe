@@ -643,3 +643,75 @@ def test_the_verdict_names_the_level_that_failed() -> None:
     assert lod2.label == "C1 (LOD2)" and lod0.label == "C1"
     assert Verdict((lod0, lod2, warned)).summary() == "quarantined: C1 manifold (LOD2)"
     assert Verdict((lod0, warned)).summary() == "passed with warnings: C5 (LOD1)"
+
+
+# --- grip origin and front (decision 0014) ---------------------------------------------
+
+GRIP_PROFILE = dataclasses.replace(PROFILE, name="handheld", origin="grip", front_required=True)
+
+
+def sword_mesh() -> trimesh.Trimesh:
+    """Pommel 0-0.05, handle 0.05-0.25, crossguard 0.25-0.29, blade 0.29-1.0, standing on y = 0."""
+    def upright_cylinder(radius: float, height: float) -> trimesh.Trimesh:
+        mesh = trimesh.creation.cylinder(radius=radius, height=height, sections=12)
+        mesh.apply_transform(trimesh.transformations.rotation_matrix(-np.pi / 2, [1, 0, 0]))
+        return mesh
+
+    parts = [
+        (trimesh.creation.icosphere(subdivisions=2, radius=0.025), 0.0),
+        (upright_cylinder(0.015, 0.20), 0.05),
+        (trimesh.creation.box([0.20, 0.04, 0.04]), 0.25),
+        (trimesh.creation.box([0.06, 0.71, 0.01]), 0.29),
+    ]
+    placed = []
+    for mesh, bottom in parts:
+        mesh.apply_translation([0, bottom - mesh.bounds[0][1], 0])
+        placed.append(mesh)
+    return trimesh.util.concatenate(placed)
+
+
+def test_a1_a_grip_origin_on_the_handle_passes(tmp_path: Path) -> None:
+    mesh = sword_mesh()
+    mesh.apply_translation([0, -0.15, 0])  # the middle of the handle at the origin
+    results = results_for(unwrapped(mesh), tmp_path, profile=GRIP_PROFILE, expect=dataclasses.replace(EXPECT, raw_front="front"))
+    assert results["A1"].passed, results["A1"].detail
+    assert results["A1g"].passed and results["A1g"].severity == "warning"
+    assert results["A1"].title == "origin at grip"
+
+
+def test_a1_a_sword_with_its_origin_at_the_pommel_fails(tmp_path: Path) -> None:
+    results = results_for(unwrapped(sword_mesh()), tmp_path, profile=GRIP_PROFILE)
+    assert not results["A1"].passed  # a clear handle: the base is not an excuse
+    assert not results["A1g"].passed
+
+
+def test_a1_an_origin_off_the_handle_sideways_fails(tmp_path: Path) -> None:
+    mesh = sword_mesh()
+    mesh.apply_translation([0.08, -0.15, 0])  # the right height, beside the handle
+    assert not results_for(unwrapped(mesh), tmp_path, profile=GRIP_PROFILE)["A1"].passed
+
+
+def test_a1_without_a_clear_handle_the_base_passes_with_a_warning(tmp_path: Path) -> None:
+    ball = trimesh.creation.icosphere(subdivisions=3, radius=0.1)
+    ball.apply_translation([0, 0.1, 0])  # resting on its base
+    results = results_for(unwrapped(ball), tmp_path, profile=GRIP_PROFILE)
+    assert results["A1"].passed, results["A1"].detail
+    assert not results["A1g"].passed and results["A1g"].severity == "warning"
+
+
+def test_a3_a_profile_with_a_front_needs_one_recorded(tmp_path: Path) -> None:
+    mesh = unwrapped(resting_box())
+    fronted = dataclasses.replace(PROFILE, front_required=True)
+    assert not results_for(mesh, tmp_path, profile=fronted)["A3"].passed
+    chosen = results_for(mesh, tmp_path, profile=fronted, expect=dataclasses.replace(EXPECT, raw_front="right"))["A3"]
+    assert chosen.passed and chosen.severity == "hard"
+    assert "A3" not in results_for(mesh, tmp_path)  # a prop's front is not checked
+    assert "A1g" not in results_for(mesh, tmp_path)  # nor its grip
+
+
+def test_a1g_and_a3_judge_lod0_only(tmp_path: Path) -> None:
+    mesh = sword_mesh()
+    mesh.apply_translation([0, -0.15, 0])
+    path = write(unwrapped(mesh), tmp_path / "a.glb")
+    level = {r.clause for r in check_mesh(load_asset(path), GRIP_PROFILE, EXPECT, lod=1)}
+    assert not level & {"A1", "A1g", "A3", "B1"}

@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from PIL import Image as PILImage
 
+from assetpipe.judge.apply import APPLY, WAITING, Situation, asset_decision, rule
 from assetpipe.judge.core import (
     AssetCase,
     Candidate,
@@ -157,16 +158,53 @@ def test_the_asset_content_shows_the_source_then_four_named_views() -> None:
 
 
 def test_an_asset_judgement_parses_and_flags_are_kept_once() -> None:
-    j, _ = judge({"decision": "regenerate", "confidence": 0.7, "flags": ["loose_parts", "loose_parts"],
-                  "reason": "the handle floats"})
+    j, _ = judge({"decision": "regenerate", "front": "", "confidence": 0.7,
+                  "flags": ["loose_parts", "loose_parts"], "reason": "the handle floats"})
     judgement = j.asset(ASSET)
-    assert (judgement.decision, judgement.flags) == ("regenerate", ("loose_parts",))
+    assert (judgement.decision, judgement.flags, judgement.front) == ("regenerate", ("loose_parts",), None)
 
 
 def test_an_asset_judge_cannot_reject() -> None:
-    j, _ = judge({"decision": "reject", "confidence": 0.9, "flags": [], "reason": "bad"})
+    j, _ = judge({"decision": "reject", "front": "front", "confidence": 0.9, "flags": [], "reason": "bad"})
     with pytest.raises(JudgeError, match="not allowed"):
         j.asset(ASSET)
+
+
+def test_the_asset_judge_names_the_front_by_a_preview_view() -> None:
+    j, backend = judge({"decision": "accept", "front": "right", "confidence": 0.9, "flags": [], "reason": "ok"})
+    assert j.asset(ASSET).front == "right"
+    schema = backend.calls[0][2]
+    assert schema["properties"]["front"]["enum"] == ["front", "right", "back", "left", ""]
+    assert "front" in schema["required"]
+
+
+@pytest.mark.parametrize("front", ["up", "Front", 3])
+def test_an_unknown_front_is_refused(front: Any) -> None:
+    j, _ = judge({"decision": "accept", "front": front, "confidence": 0.9, "flags": [], "reason": "ok"})
+    with pytest.raises(JudgeError, match="front must be one of"):
+        j.asset(ASSET)
+
+
+def _asset_situation(**values: Any) -> Situation:
+    return Situation(gate="asset", gate_mode="auto", auto_allowed=True, threshold=0.8, regenerates=0,
+                     max_regenerates=1, up_axis="+Y", **values)
+
+
+def _accept(front: str | None) -> Judgement:
+    return Judgement(decision="accept", front=front, confidence=0.95, flags=(), reason="ok")
+
+
+def test_auto_waits_when_a_required_front_is_unknown() -> None:
+    verdict = rule(_accept(None), None, _asset_situation(front_required=True))
+    assert (verdict.action, verdict.reason) == (WAITING, "the judge could not tell which side is the front")
+    assert rule(_accept("back"), None, _asset_situation(front_required=True)).action == APPLY
+    assert rule(_accept(None), None, _asset_situation(front_required=False)).action == APPLY
+
+
+def test_the_judges_accept_carries_its_front_to_the_gate() -> None:
+    assert asset_decision(_accept("left")).front == "left"
+    regenerate = Judgement(decision="regenerate", front="left", confidence=0.9, flags=(), reason="holes")
+    assert asset_decision(regenerate).front is None  # a regenerate chooses no front
 
 
 # --- the eval ---------------------------------------------------------------------
@@ -228,3 +266,16 @@ def test_candidates_are_shown_in_a_fixed_shuffled_order() -> None:
     """Not the generator's order: the first eval found a model favouring the last position."""
     reordered = ConceptCase(**{**CASE.__dict__, "candidates": list(reversed(CASE.candidates))})
     assert concept_labels(reordered) == concept_labels(CASE)
+
+
+def test_the_summary_counts_the_same_front_when_both_accepted() -> None:
+    def asset_outcome(human_front: str | None, front: str | None, human: str = "accept") -> Outcome:
+        j = Judgement(decision="accept", front=front, confidence=0.9, flags=(), reason="r")
+        return Outcome(Case("d", human, "", asset=ASSET, human_front=human_front), judgement=j, cost_usd=0.0)
+
+    s = summarise([
+        asset_outcome("right", "right"),
+        asset_outcome("back", "front"),
+        asset_outcome(None, "front"),  # decided before fronts were recorded: not counted
+    ], threshold=0.8)
+    assert (s.both_accepted, s.front_cases, s.same_front) == (3, 2, 1)

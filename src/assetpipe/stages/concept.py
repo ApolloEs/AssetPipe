@@ -12,6 +12,11 @@ shifts the seed (concept_seed), so the new candidates really are new.
 When the decision that started the round carries an edit ({"from": image,
 "instruction": ...}), the candidates are redrawn from that image as the
 instruction says (Provider.edit_concepts), not drawn from the prompt alone.
+
+A profile may stage its concepts ("standing upright, handle at the bottom"):
+the phrase is appended to the prompt the provider draws from, when the job's
+profile is known before the round is drawn (decision 0014). An edit is
+redrawn from an image that already shows the pose, so it gets none.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ from collections.abc import Mapping
 
 from sqlalchemy import Connection, text
 
+from assetpipe.contract.profile import ProfileError, load_profile
 from assetpipe.costs.gpu import record_gpu_seconds
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, Outcome, enqueue
@@ -40,6 +46,34 @@ def concept_seed(base_seed: int, regenerations: int) -> int:
     return base_seed + REGENERATION_STRIDE * regenerations
 
 
+def staging_profile(requested: str | None, suggested: str | None, first_round: bool) -> str | None:
+    """The profile whose staging a round of concepts uses, if any.
+
+    The requested profile always. The classifier's suggestion only after the
+    first round: it runs beside the first round, so using it there would make
+    the first round's prompt depend on which finished first.
+    """
+    if requested:
+        return requested
+    return None if first_round else suggested
+
+
+def staged_prompt(prompt: str, staging: str) -> str:
+    """The prompt with the profile's staging phrase after it; unchanged without one."""
+    if not staging:
+        return prompt
+    return f"{prompt.strip().rstrip('.')}, {staging}"
+
+
+def _staging(name: str | None, profiles_dir) -> str:
+    if not name:
+        return ""
+    try:
+        return load_profile(name, profiles_dir).staging
+    except ProfileError:
+        return ""  # a profile since removed: draw from the prompt alone
+
+
 def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEPT_COUNT) -> Stage:
     """Build the stage. Providers are passed in, keyed by the name jobs.provider holds."""
 
@@ -48,7 +82,7 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
             job = conn.execute(
                 text(
                     """
-                    SELECT j.prompt, j.seed, j.provider,
+                    SELECT j.prompt, j.seed, j.provider, j.requested_profile, j.suggested_profile,
                            (SELECT count(*) FROM gate_decisions d
                             WHERE d.job_id = j.id AND d.decision = 'regenerate'
                               AND (d.gate = 'concept' OR d.subject ? 'back_to_concept')) AS regenerations,
@@ -70,12 +104,20 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
             images = provider.edit_concepts(
                 ctx.absolute(job.edit["from"]), job.edit["instruction"], job.prompt, n, seed, ctx.workdir
             )
+            staging = ""
         else:
-            images = provider.generate_concepts(job.prompt, n, seed, ctx.workdir)
+            first_round = job.regenerations == 0
+            staging = _staging(
+                staging_profile(job.requested_profile, job.suggested_profile, first_round),
+                ctx.settings.profiles_dir,
+            )
+            images = provider.generate_concepts(staged_prompt(job.prompt, staging), n, seed, ctx.workdir)
         ctx.check()
 
+        # The staging is kept with each candidate: the prompt it was drawn from
+        # is the job's prompt plus this phrase.
         candidates = [
-            {"path": ctx.relative(image.path), "seed": image.seed}
+            {"path": ctx.relative(image.path), "seed": image.seed, **({"staging": staging} if staging else {})}
             for image in images
         ]
 

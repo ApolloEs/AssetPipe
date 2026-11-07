@@ -25,7 +25,13 @@ import yaml
 from assetpipe import generation
 
 AXES = ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
-ORIGINS = ("base_center", "bounds_center")
+# Which side is the front, named by the preview view that shows it: four views
+# a quarter turn apart about up, the first looking at the side facing +Z, the
+# profile's forward. Normalize turns the chosen side to face +Z (decision 0014).
+FRONTS = ("front", "right", "back", "left")
+# grip: the middle of the handle, found as the narrowest band in the lower
+# part of an upright item (handheld, decision 0014)
+ORIGINS = ("base_center", "bounds_center", "grip")
 
 # Geometry clauses that describe a closed solid. A sheet-like asset can be
 # correct without them. Placement, size, budget, format and provenance can
@@ -33,7 +39,11 @@ ORIGINS = ("base_center", "bounds_center")
 RELAXABLE = ("C1", "C4", "C5", "C6")
 
 # Settings a profile file may leave out, and their defaults. One level: no LOD chain.
-OPTIONAL = {"relaxed": (), "texture_size": 1024, "keywords": (), "generation": {}, "lods": (1.0,)}
+OPTIONAL = {"relaxed": (), "texture_size": 1024, "keywords": (), "generation": {}, "lods": (1.0,),
+            "front_required": False, "staging": ""}
+
+# A staging phrase is appended to a concept prompt, so it stays one short line
+MAX_STAGING = 200
 
 # A LOD chain: LOD0 and at most three cheaper levels. Each level's texture is
 # half the one above, and the last must still be at least this many pixels.
@@ -69,6 +79,13 @@ class Profile:
     # setting overrides (generation.py, decision 0010). Not a contract rule:
     # normalize and validate never read it.
     generation: dict[str, dict[str, str]] = field(default_factory=dict, hash=False)
+    # Whether someone must say which side is the front at the asset gate (A3).
+    # For assets with a front: vehicles, characters, handheld items.
+    front_required: bool = False
+    # A phrase appended to the concept prompt when the job's profile is known
+    # before concepts are drawn ("standing upright, handle at the bottom").
+    # Not a contract rule: normalize and validate never read it.
+    staging: str = ""
     # A hash of the file's contents, stored with every validation result: if
     # the file is edited later, old results still say which rules they used.
     # Not a setting; never written in the file.
@@ -79,7 +96,9 @@ class Profile:
         values = asdict(self)
         values["relaxed"] = list(self.relaxed)
         values["lods"] = list(self.lods)
+        # Only what normalize needs: A3 is checked by the contract alone
         del values["fingerprint"], values["keywords"], values["generation"]
+        del values["front_required"], values["staging"]
         return values
 
 def load_profile(name: str, profiles_dir: Path) -> Profile:
@@ -178,6 +197,13 @@ def parse_profile(data: Any, *, expected_name: str) -> Profile:
     elif len(set(keywords)) != len(keywords):
         errors.append("keywords lists a word twice")
 
+    if "front_required" in data and not isinstance(data["front_required"], bool):
+        errors.append("front_required must be true or false")
+
+    staging = data.get("staging", "")
+    if not isinstance(staging, str) or "\n" in staging or len(staging) > MAX_STAGING:
+        errors.append(f"staging must be one line of text, at most {MAX_STAGING} characters")
+
     blocks = data.get("generation", {})
     if not isinstance(blocks, dict):
         errors.append("generation must be a mapping of provider names to settings")
@@ -191,6 +217,7 @@ def parse_profile(data: Any, *, expected_name: str) -> Profile:
     values["relaxed"] = tuple(relaxed)
     values["keywords"] = tuple(keywords)
     values.setdefault("texture_size", OPTIONAL["texture_size"])
+    values["staging"] = str(values.get("staging", "")).strip().rstrip(".")
     values["lods"] = tuple(float(share) for share in lods)
     values["generation"] = {provider: dict(block) for provider, block in blocks.items()}
     return Profile(**values)

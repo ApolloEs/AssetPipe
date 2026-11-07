@@ -1,0 +1,24 @@
+# Contract profile: a small object that sits on a table or shelf (food,
+# bottles, books, coins). Seen small on screen, so a small budget and texture.
+# Which side is its front rarely matters; it can still be chosen at the gate.
+
+name: small_item
+description: Small object that sits on a table or shelf (food, bottle, book, coin), up to 5k triangles
+
+up_axis: "+Y"        # the glTF convention
+forward_axis: "+Z"   # the glTF front
+origin: base_center  # the centre of its underside
+
+max_triangles: 5000
+max_texture_size: 1024
+texture_size: 512       # what normalize bakes; at most max_texture_size
+max_file_bytes: 2097152 # 2 MiB; exceeding it is a warning, not a failure
+# Three levels: 512, 256, 128.
+lods: [1.0, 0.5, 0.25]
+
+keywords: [apple, bread, cheese, bottle, cup, mug, plate, bowl, book, key, coin,
+           potion, candle, jar, fruit, food, loaf, pie, scroll, gem]
+
+generation:
+  trellis2:
+    pipeline_type: "512"

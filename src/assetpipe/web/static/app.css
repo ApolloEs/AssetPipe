@@ -69,6 +69,9 @@ button.small { padding: 4px 10px; font-size: 14px; }
 .regenerate-options summary { cursor: pointer; font-weight: 600; }
 .unavailable { color: var(--muted); }
 fieldset.up { gap: 8px 18px; }
+fieldset.front { display: flex; flex-wrap: wrap; gap: 8px; }
+fieldset.front legend { display: grid; gap: 2px; }
+fieldset.front .candidate img { width: 160px; height: 160px; image-rendering: auto; background: var(--surface); }
 fieldset.up legend { display: grid; gap: 2px; }
 fieldset.profiles { display: grid; gap: 8px; }
 .profile-choice { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }

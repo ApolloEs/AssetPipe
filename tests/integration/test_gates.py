@@ -331,6 +331,7 @@ def test_asset_accept_queues_normalize(client, engine: Engine, job_id: UUID, ass
         "provider_up_axis": "+Z",
         "source": "tasks/c/1/concept-0.png",  # the image this mesh was made from
         "up_axis": "+Z",  # nothing chosen, so the provider's report stands
+        "front": "front",  # nothing chosen, and a prop need not say: as generated
     }
 
 
@@ -347,7 +348,7 @@ def set_up_axis(engine: Engine, part_id: UUID, axis: str | None) -> None:
 def test_the_reported_up_axis_is_preselected(client, asset_part: UUID) -> None:
     page = client.get("/gates/asset").get_data(as_text=True)
     assert re.search(r'value="\+Z"\s+checked', page)
-    assert len(re.findall(r"\bchecked\b", page)) == 1  # only the reported one
+    assert len(re.findall(r'name="up_axis" value="[^"]+"\s+checked', page)) == 1  # only the reported one
     assert "the generator reports +Z" in page
 
 
@@ -434,3 +435,55 @@ def test_asset_double_submit_and_missing_reason_are_refused(
     decide(client, url, decision="accept")
     assert "already decided" in decide(client, url, decision="accept")
     assert len(rows(engine, "SELECT 1 FROM gate_decisions")) == 1
+
+
+# --- which side is the front (decision 0014) ------------------------------------------
+
+
+def test_a_prop_preselects_the_front_as_generated(client, asset_part: UUID) -> None:
+    page = client.get("/gates/asset").get_data(as_text=True)
+    assert checked(page, "front") == ["front"]
+    assert "Which view shows its front?" in page
+
+
+def test_a_profile_with_a_front_must_choose_one(client, engine: Engine, job_id: UUID, asset_part: UUID) -> None:
+    set_job(engine, job_id, profile="vehicle")
+    url = f"/gates/asset/{asset_part}"
+    page = client.get("/gates/asset").get_data(as_text=True)
+    assert checked(page, "front") == []  # nothing pre-checked: a vehicle has a front
+    assert "a vehicle has a front" in page
+
+    assert "choose which view shows the front" in decide(client, url, decision="accept")
+    assert rows(engine, "SELECT 1 FROM gate_decisions") == []
+
+    decide(client, url, decision="accept", front="right")
+    part = one(engine, "SELECT status, raw_front FROM part_jobs WHERE id = :id", id=asset_part)
+    assert tuple(part) == ("PROCESSING", "right")
+    assert one(engine, "SELECT subject FROM gate_decisions").subject["front"] == "right"
+
+
+def test_an_unknown_front_is_refused(client, engine: Engine, asset_part: UUID) -> None:
+    assert "unknown front" in decide(client, f"/gates/asset/{asset_part}", decision="accept", front="top")
+    assert rows(engine, "SELECT 1 FROM gate_decisions") == []
+
+
+def test_regenerate_forgets_the_old_meshes_front(client, engine: Engine, asset_part: UUID) -> None:
+    with engine.begin() as conn:  # as though an earlier accept had set it
+        conn.execute(text("UPDATE part_jobs SET raw_front = 'left' WHERE id = :id"), {"id": asset_part})
+    decide(client, f"/gates/asset/{asset_part}", decision="regenerate", reason="lumpy")
+    assert one(engine, "SELECT raw_front FROM part_jobs WHERE id = :id", id=asset_part).raw_front is None
+
+
+def test_the_database_refuses_an_unknown_front(engine: Engine, asset_part: UUID) -> None:
+    """Migration 0015's guarantee, independent of the gate code."""
+    from sqlalchemy.exc import IntegrityError
+
+    with pytest.raises(IntegrityError, match="ck_part_jobs_raw_front"):
+        with engine.begin() as conn:
+            conn.execute(text("UPDATE part_jobs SET raw_front = 'top' WHERE id = :id"), {"id": asset_part})
+
+
+def test_the_job_page_shows_the_chosen_front(client, engine: Engine, job_id: UUID, asset_part: UUID) -> None:
+    decide(client, f"/gates/asset/{asset_part}", decision="accept", front="back")
+    page = client.get(f"/jobs/{job_id}").get_data(as_text=True)
+    assert "Front: the back view" in page and "front: the back view" in page

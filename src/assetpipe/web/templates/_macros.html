@@ -31,7 +31,7 @@
   Judge <span class="mono">{{ v.version }}</span>:
   {% if v.status == "ok" %}
   <strong>{{ v.decision }}</strong>{% if v.instruction %}: <q>{{ v.instruction }}</q>{% endif %},
-  confidence {{ "%.2f" | format(v.confidence) }}{% if v.flags %}, flagged {{ v.flags | join(", ") | replace("_", " ") }}{% endif %}.
+  {% if v.front %}front: the {{ v.front }} view, {% endif %}confidence {{ "%.2f" | format(v.confidence) }}{% if v.flags %}, flagged {{ v.flags | join(", ") | replace("_", " ") }}{% endif %}.
   {{ v.reason }}
   {% else %}
   failed: {{ v.error }}

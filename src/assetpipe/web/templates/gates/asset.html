@@ -37,14 +37,6 @@
       <figcaption>Made from {{ images.get(part.source_image_path, 'the approved concept') }}</figcaption>
     </figure>
   </div>
-  {% if part.preview_paths %}
-  <div class="preview-views">
-    {% for path in part.preview_paths %}
-    <figure><img src="{{ url_for('files', stored=path) }}" alt="Raw mesh, {{ preview_views[loop.index0] }} view">
-      <figcaption>{{ preview_views[loop.index0] }}</figcaption></figure>
-    {% endfor %}
-  </div>
-  {% endif %}
   {{ verdict(verdicts[part.id], part.gate_mode) }}
 
   <form method="post" action="{{ url_for('gates.decide_asset', part_id=part.id) }}" data-review>
@@ -60,6 +52,25 @@
       {% for axis, label in up_choices %}
       <label><input type="radio" name="up_axis" value="{{ axis }}"
              {% if axis == part.raw_up_axis %}checked{% endif %}> {{ label }} <span class="mono">{{ axis }}</span></label>
+      {% endfor %}
+    </fieldset>
+
+    {# Which side is the front (decision 0014): the preview's views, a quarter turn apart.
+       Pre-checked: the judge's answer, else the front as generated, unless the profile requires a choice. #}
+    {% set required = front_required(part.profile) %}
+    {% set v = verdicts[part.id] %}
+    {% set suggested = v.front if v and v.status == "ok" and v.front else (none if required else "front") %}
+    <fieldset class="front">
+      <legend>Which view shows its front?
+        <span class="hint">{% if required %}a {{ part.profile }} has a front: choose before accepting{% else %}leave it as generated unless it has a clear front{% endif %};
+          the views are stood up by the generator's up direction, and the chosen side ends up facing +Z</span>
+      </legend>
+      {% for front, label in front_choices %}
+      <label class="candidate">
+        <input type="radio" name="front" value="{{ front }}" {% if front == suggested %}checked{% endif %}>
+        {% if part.preview_paths %}<img src="{{ url_for('files', stored=part.preview_paths[loop.index0]) }}" alt="Raw mesh, {{ front }} view">{% endif %}
+        <span>{{ label }}{% if v and v.front == front %} (judge){% endif %}</span>
+      </label>
       {% endfor %}
     </fieldset>
 

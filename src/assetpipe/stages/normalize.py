@@ -68,7 +68,7 @@ def normalize(ctx: StageContext) -> Outcome:
         part = conn.execute(
             text(
                 """
-                SELECT p.raw_mesh_path, p.raw_up_axis, j.declared_size_meters, j.profile
+                SELECT p.raw_mesh_path, p.raw_up_axis, p.raw_front, j.declared_size_meters, j.profile
                 FROM part_jobs p JOIN jobs j ON j.id = p.job_id
                 WHERE p.id = :id
                 """
@@ -103,6 +103,9 @@ def normalize(ctx: StageContext) -> Outcome:
                 "gltfpack": gltfpack_executable(ctx.settings) if level_files else None,
                 "declared_size_meters": part.declared_size_meters,
                 "up_axis": part.raw_up_axis,
+                # The side to turn to face forward; None (accepted before
+                # migration 0015) leaves it as generated
+                "front": part.raw_front,
                 "profile": profile.to_json(),
             },
             indent=2,
@@ -135,6 +138,11 @@ def normalize(ctx: StageContext) -> Outcome:
         " with alpha" if bake.get("alpha") else "", round(sum(bake.get("seconds", {}).values()), 1),
         ", ".join(str(level["triangles"]) for level in levels) or "none",
     )
+    if "grip" in result:
+        grip = result["grip"]
+        log.info("part %s grip: %s", part_id,
+                 f"found at {grip['height']:.3f} (width {grip['ratio']:.2f} of the widest)" if grip["found"]
+                 else "no clear handle, origin at the base")
 
     def apply(conn: Connection) -> None:
         conn.execute(

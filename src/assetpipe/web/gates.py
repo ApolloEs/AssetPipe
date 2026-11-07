@@ -30,6 +30,7 @@ from assetpipe.batches import get_batch
 from assetpipe.contract.profile import list_profiles
 from assetpipe.gates.service import (
     CONCEPT_COLUMNS,
+    FRONT_CHOICES,
     PIPELINE_TYPES,
     UP_CHOICES,
     AssetDecision,
@@ -40,7 +41,6 @@ from assetpipe.gates.service import (
     images_of_round,
     preselected,
 )
-from assetpipe.judge.core import PREVIEW_VIEWS
 from assetpipe.judge.stage import concept_round_key
 from assetpipe.web import services
 
@@ -140,7 +140,7 @@ def _last_decision(conn: Connection, job_id: UUID) -> Row | None:
 
 
 VERDICT_COLUMNS = """
-    version, status, error, decision, chosen, instruction, scores, confidence, flags, reason,
+    version, status, error, decision, chosen, instruction, front, scores, confidence, flags, reason,
     outcome, waiting_reason, created_at
 """
 
@@ -268,7 +268,8 @@ def asset_gate() -> str:
         verdicts = {part.id: _verdict(conn, part_id=part.id, round_key=part.raw_mesh_path) for part in parts}
     return render_template(
         "gates/asset.html", parts=parts, up_choices=UP_CHOICES, images_of=images_of_round,
-        pipeline_types=PIPELINE_TYPES, can_edit=can_edit, verdicts=verdicts, preview_views=PREVIEW_VIEWS,
+        front_choices=FRONT_CHOICES, front_required=gates().front_required,
+        pipeline_types=PIPELINE_TYPES, can_edit=can_edit, verdicts=verdicts,
         queue=queue, queue_url=lambda at=None: queue_url("gates.asset_gate", queue, at),
     )
 
@@ -280,6 +281,7 @@ def decide_asset(part_id: UUID) -> Response:
         decision=form.get("decision", ""),
         reason=form.get("reason"),
         up_axis=form.get("up_axis") or None,
+        front=form.get("front") or None,
         source=form.get("source") or None,
         pipeline_type=form.get("pipeline_type") or None,
         prompt=form.get("prompt", ""),

@@ -1,0 +1,36 @@
+# Contract profile: a vehicle that stands on its wheels or supports (car,
+# cart-sized wagon, boat on a cradle, plane on its gear). Larger and more
+# detailed than a prop, so a larger budget and texture, and a fourth LOD level
+# for the distances vehicles are seen from. A vehicle has a front: someone
+# says which side it is at the asset gate (A3, decision 0014).
+
+name: vehicle
+description: Vehicle standing on its wheels or supports (car, truck, boat, plane), up to 40k triangles
+
+up_axis: "+Y"        # the glTF convention
+forward_axis: "+Z"   # the glTF front: the vehicle drives towards +Z
+origin: base_center  # the ground under the middle of the vehicle
+
+max_triangles: 40000
+max_texture_size: 4096
+texture_size: 2048       # what normalize bakes; at most max_texture_size
+max_file_bytes: 16777216 # 16 MiB; exceeding it is a warning, not a failure
+# Four levels, each half the triangles and texture of the one above:
+# 2048, 1024, 512, 256.
+lods: [1.0, 0.5, 0.25, 0.125]
+
+front_required: true
+
+# Appended to the concept prompt when the job asks for this profile: a wheel
+# hidden behind the body comes out missing from the mesh.
+staging: "all of its wheels or supports visible"
+
+keywords: [vehicle, car, truck, van, bus, tractor, tank, jeep, motorcycle, bicycle,
+           boat, ship, plane, airplane, helicopter, wagon, carriage, train,
+           locomotive, sled, scooter, spaceship]
+
+# TRELLIS.2 at "512" until the step 8 batch says otherwise (decision 0010
+# asked for 1024_cascade to be re-tested once a profile has a larger budget).
+generation:
+  trellis2:
+    pipeline_type: "512"

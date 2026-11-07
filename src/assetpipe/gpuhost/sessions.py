@@ -200,7 +200,7 @@ class Store:
         with self.engine.connect() as conn:
             demand = read_demand(conn, hold_since(conn))
             if self.gates is not None and demand.at_gate:
-                demand = replace(demand, suggestions_due=due(conn, self.max_regenerates))
+                demand = replace(demand, suggestions_due=due(conn, self.max_regenerates, self.gates.profiles_dir))
             return demand
 
     def apply_suggestions(self) -> int:

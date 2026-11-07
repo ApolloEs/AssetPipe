@@ -1,0 +1,31 @@
+# Contract profile: a character or creature, standing, with no rig. Its limbs
+# are asked to stand clear of the body, so the mesh keeps them apart and a rig
+# can be added later. A character has a front: someone says which side it is
+# at the asset gate (A3, decision 0014).
+
+name: character
+description: Character or creature standing in a neutral pose, limbs clear of the body, no rig, up to 30k triangles
+
+up_axis: "+Y"        # the glTF convention
+forward_axis: "+Z"   # the glTF front: the character faces +Z
+origin: base_center  # between the feet, on the ground
+
+max_triangles: 30000
+max_texture_size: 4096
+texture_size: 2048       # what normalize bakes; at most max_texture_size
+max_file_bytes: 16777216 # 16 MiB; exceeding it is a warning, not a failure
+# Three levels: 2048, 1024, 512.
+lods: [1.0, 0.5, 0.25]
+
+front_required: true
+
+# Appended to the concept prompt when the job asks for this profile: arms
+# drawn against the body come out fused to it.
+staging: "standing in a neutral pose, arms and legs held clear of the body"
+
+keywords: [character, person, knight, soldier, wizard, robot, goblin, orc,
+           creature, monster, dragon, animal, dog, cat, horse, wolf, wolves, bear, bird, spider]
+
+generation:
+  trellis2:
+    pipeline_type: "512"

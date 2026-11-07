@@ -45,12 +45,13 @@ def _phrase_in(phrase: tuple[str, ...], prompt_forms: list[set[str]]) -> bool:
 
 
 class KeywordClassifier:
-    version = "keywords-1"
     billed_as = None
 
-    def __init__(self, default_profile: str = "prop") -> None:
+    def __init__(self, default_profile: str = "prop", version_suffix: str = "") -> None:
         # The answer when no keyword matches, like a prop is the plain case
         self.default_profile = default_profile
+        # build_classifier adds the profiles it chooses among (profiles_version)
+        self.version = "keywords-1" + (f"+{version_suffix}" if version_suffix else "")
 
     def classify(self, prompt: str, profiles: Sequence[Profile]) -> Suggestion:
         prompt_forms = [_forms(w) for w in words(prompt)]

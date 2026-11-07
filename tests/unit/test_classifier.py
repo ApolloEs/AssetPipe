@@ -12,7 +12,7 @@ import anthropic
 import httpx2
 import pytest
 
-from assetpipe.classifier import build_classifier
+from assetpipe.classifier import build_classifier, profiles_version
 from assetpipe.classifier.base import MAX_REASON, ClassifierError, Usage
 from assetpipe.classifier.keywords import KeywordClassifier
 from assetpipe.classifier.llm import LlmClassifier, system_prompt
@@ -38,7 +38,14 @@ REQUEST = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
         ("a few thorny bushes", "single", "foliage"),  # bushes -> bush
         ("a wooden crate with iron bands", "single", "prop"),
         ("a modular kit of sci-fi wall panels", "kit", "prop"),  # nothing matched: prop
-        ("a car with opening doors", "kit", "prop"),
+        ("a car with opening doors", "kit", "vehicle"),
+        ("a rusty pickup truck", "single", "vehicle"),
+        ("a goblin warrior", "single", "character"),
+        ("two grey wolves", "single", "character"),  # an irregular plural, listed as its own keyword
+        ("a steel sword with a leather grip", "single", "handheld"),
+        ("a burning torch", "single", "handheld"),
+        ("a loaf of bread", "single", "small_item"),
+        ("a red health potion in a glass bottle", "single", "small_item"),
         ("a set of kitchen chairs", "kit", "prop"),
         ("a glowing crystal", "single", "prop"),  # no keyword at all
     ],
@@ -118,7 +125,8 @@ def test_haiku_sends_the_prompt_and_constrains_the_reply() -> None:
     assert call["output_config"]["effort"] == "low"
     schema = call["output_config"]["format"]["schema"]
     assert schema["properties"]["mode"]["enum"] == ["single", "kit"]
-    assert schema["properties"]["profile"]["enum"] == ["foliage", "prop"]
+    assert schema["properties"]["profile"]["enum"] == [
+        "character", "foliage", "handheld", "prop", "small_item", "vehicle"]
 
 
 def test_the_system_prompt_lists_every_profile_and_the_single_bias() -> None:
@@ -132,7 +140,7 @@ def test_the_system_prompt_lists_every_profile_and_the_single_bias() -> None:
     ("bad", "message"),
     [
         (answer(mode="kitbash"), "unknown mode 'kitbash'"),
-        (answer(profile="vehicle"), "unknown profile 'vehicle'"),
+        (answer(profile="architecture"), "unknown profile 'architecture'"),
         (answer(reason=" "), "no reason"),
         (reply("```json\n{}\n```"), "not JSON"),  # constrained output never wraps in a fence
         (reply("I think it is a tree"), "not JSON"),
@@ -181,14 +189,14 @@ BASE = {"DATABASE_URL": "postgresql+psycopg://u:p@localhost:5432/db"}
 
 def test_without_a_key_the_keyword_classifier_is_used() -> None:
     classifier = build_classifier(load_settings({**BASE, "ANTHROPIC_API_KEY": "  "}))
-    assert classifier.version == "keywords-1"
+    assert classifier.version == f"keywords-1+{profiles_version(PROFILES)}"
     assert classifier.billed_as is None
 
 
 def test_with_a_key_the_classifier_role_is_used() -> None:
     settings = load_settings({**BASE, "ANTHROPIC_API_KEY": "sk-ant-test"})
     classifier = build_classifier(settings)
-    assert classifier.version == MODELS.version("classifier")
+    assert classifier.version == f"{MODELS.version('classifier')}+{profiles_version(PROFILES)}"
     assert classifier.version.startswith("haiku@claude-haiku-5-5+classifier.md@")
     assert classifier.billed_as == "anthropic"
 
@@ -216,3 +224,18 @@ def test_a_reply_without_usage_is_unpriced_not_an_error() -> None:
     del bare.usage
     classifier, _ = haiku(bare)
     assert classifier.classify("a pine tree", PROFILES).usage is None
+
+
+def test_the_profiles_version_follows_what_the_classifier_is_shown() -> None:
+    version = profiles_version(PROFILES)
+    assert version.startswith("profiles@") and len(version) == len("profiles@") + 8
+    assert profiles_version(PROFILES) == version  # stable
+    assert profiles_version(PROFILES[:-1]) != version  # a profile fewer
+    edited = [replace(PROFILES[0], description="something else"), *PROFILES[1:]]
+    assert profiles_version(edited) != version
+    rekeyed = [replace(PROFILES[0], keywords=("other",)), *PROFILES[1:]]
+    assert profiles_version(rekeyed) != version
+
+
+def test_a_bare_keyword_classifier_keeps_its_plain_version() -> None:
+    assert KeywordClassifier().version == "keywords-1"

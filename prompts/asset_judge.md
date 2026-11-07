@@ -17,6 +17,8 @@ Decide one of:
 - "accept": the mesh is a faithful, usable version of the source image.
 - "regenerate": it has a problem above that another attempt from the same image could fix.
 
+Front: which of the four views shows the object's front, the side a person would call its front: where a vehicle drives towards, where a character or creature faces, the striking side of a tool or weapon (an axe's blade, a hammer's face), the side a chair is sat from. Answer "front", "right", "back" or "left", naming the view. Answer "" when the object has no clear front (a barrel, a ball, a tree) or you cannot tell. The profile line says whether a front matters for this kind of asset.
+
 Confidence: from 0 to 1, how sure you are that a careful human reviewer would make the same decision. Use 0.9 or more only when the decision is clear; below 0.6 when it is borderline.
 
 Flags: list every problem you see, using only these: "missing_parts", "loose_parts", "holes", "wrong_shape", "upside_down", "thin_parts_lost", "texture_wrong", "other". An empty list means you see no problem. Flag a problem even when you accept despite it.

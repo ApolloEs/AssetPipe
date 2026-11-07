@@ -13,7 +13,8 @@ The gate modes (jobs.gate_mode, decision 0012):
     at least the role's auto_threshold, nothing is flagged, and a regenerate
     stays within JUDGE_MAX_REGENERATES for this gate; at the concept gate the
     mode and profile are known (requested or suggested) and the mode is
-    single; at the asset gate the up direction is known.
+    single; at the asset gate the up direction is known, and so is the front
+    when the profile requires one (decision 0014).
 
 The judge never kills a job or rejects an asset: it cannot answer either.
 """
@@ -48,6 +49,7 @@ class Situation:
     profile: str | None = None
     up_axis: str | None = None  # asset gate: the provider's report
     gate: str = "concept"
+    front_required: bool = False  # asset gate: the job's profile requires a front (A3)
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,8 @@ def rule(judgement: Judgement | None, error: str | None, s: Situation) -> Verdic
             return Verdict(WAITING, "the profile is not known: a person confirms it")
     if s.gate == "asset" and judgement.decision == "accept" and not s.up_axis:
         return Verdict(WAITING, "the generator did not report which way is up")
+    if s.gate == "asset" and judgement.decision == "accept" and s.front_required and not judgement.front:
+        return Verdict(WAITING, "the judge could not tell which side is the front")
     return Verdict(APPLY)
 
 
@@ -106,7 +110,10 @@ def concept_decision(judgement: Judgement, job: Row) -> ConceptDecision:
 
 
 def asset_decision(judgement: Judgement) -> AssetDecision:
-    """Accept with the provider's up direction, or regenerate from the same image (the next seed)."""
+    """Accept with the provider's up direction and the judge's front, or regenerate
+    from the same image (the next seed)."""
+    if judgement.decision == "accept":
+        return AssetDecision(decision="accept", reason=judgement.reason, front=judgement.front)
     return AssetDecision(decision=judgement.decision, reason=judgement.reason)
 
 

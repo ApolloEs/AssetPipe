@@ -28,8 +28,34 @@ $body = @{ prompt = "a rusty cannon"; mode = "single";
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/assets -ContentType "application/json" -Body $body
 ```
 
-`profile` (`prop`, `foliage`) is optional, and so is a definite mode (`unspecified`
+`profile` is optional (see Profiles below), and so is a definite mode (`unspecified`
 is accepted). Then decide at the concept gate and the asset gate in the browser.
+
+### Profiles
+
+A profile is the set of rules an asset must meet, one file in `profiles/`
+(decision 0014 added the last four):
+
+| Profile | For | Triangles | Texture | LODs | Origin | Front |
+|---|---|---|---|---|---|---|
+| `prop` | floor-standing solids: crate, barrel, chair | 20k | 1024 | 3 | base centre | optional |
+| `foliage` | trees and plants from leaf cards (C1, C4 relaxed) | 20k | 1024 | 3 | base centre | optional |
+| `vehicle` | car, truck, boat, plane, on its wheels or supports | 40k | 2048 | 4 | base centre | required |
+| `character` | character or creature, neutral pose, no rig | 30k | 2048 | 3 | between the feet | required |
+| `handheld` | sword, axe, hammer, torch, standing handle down | 8k | 1024 | 3 | the grip | required |
+| `small_item` | food, bottle, book, coin | 5k | 512 | 3 | base centre | optional |
+
+- **Staging.** A profile may add a phrase to the concept prompt (`staging:`),
+  e.g. a character "standing in a neutral pose, arms and legs held clear of the
+  body". It is used when the job names its profile, and on any round after the
+  first when the classifier suggested it.
+- **The front.** The asset gate shows the raw mesh from four sides, a quarter
+  turn apart; pick the view that shows its front, and normalize turns that side
+  to face +Z. Where the front is required (A3), nothing is pre-checked unless
+  the judge named one. The views are stood up by the generator's up direction.
+- **The grip.** A handheld item's origin is the middle of its handle, found as
+  the narrowest stretch of its lower part. With no clear handle the origin goes
+  to the base and warning A1g says so.
 
 ### The classifier
 
@@ -157,7 +183,7 @@ in `profiles/*.yaml` (decision 0011):
 | File | What it is |
 |---|---|
 | `asset.glb` | LOD0: the profile's whole triangle budget and texture size. The catalog's turntable shows this one. |
-| `asset_lod1.glb`, `asset_lod2.glb`, … | the cheaper levels: 50% and 25% of LOD0's triangles in both profiles. Each is LOD0 simplified by meshoptimizer (the simplifier inside gltfpack), unwrapped again and baked from the full-detail mesh at half the texture size of the level above. A level that would fall under 200 triangles is not made. |
+| `asset_lod1.glb`, `asset_lod2.glb`, … | the cheaper levels: 50% and 25% of LOD0's triangles (a vehicle adds 12.5%). Each is LOD0 simplified by meshoptimizer (the simplifier inside gltfpack), unwrapped again and baked from the full-detail mesh at half the texture size of the level above. A level that would fall under 200 triangles is not made. |
 | `asset.fbx` | every level in one file: an empty `asset` holding `asset_LOD0`, `asset_LOD1`, … |
 
 Every level is judged by the contract as LOD0 is, apart from placement (A1
@@ -254,7 +280,7 @@ The setting a mesh gets is the first of these that names one:
 3. its profile's, `generation: trellis2: pipeline_type` in `profiles/*.yaml`;
 4. `TRELLIS_PIPELINE_TYPE`, `512` by default.
 
-Both profiles use `512` (decision 0010). In the study the finer settings sampled
+Every profile uses `512` (decision 0010). In the study the finer settings sampled
 4–5× the faces, but the 20k-triangle budget decimated that detail away and the
 meshes fragmented more, at up to 4× the GPU time. If you try a finer setting,
 prefer `1024_cascade`: it was faster than `1024` for the same detail.

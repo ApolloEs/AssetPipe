@@ -179,3 +179,53 @@ def test_unknown_provider_fails_the_task(
     assert task.status == "queued"  # retried later
     assert "no provider named 'fixture'" in task.last_error
     assert job_row(engine, job_id).status == "QUEUED"
+
+
+class RecordingProvider:
+    """The fixture provider, remembering the prompt each round was drawn from."""
+
+    def __init__(self, inner: LocalFixtureProvider) -> None:
+        self.inner = inner
+        self.prompts: list[str] = []
+
+    def __getattr__(self, name: str):
+        return getattr(self.inner, name)
+
+    def generate_concepts(self, prompt: str, n: int, seed: int, out_dir: Path):
+        self.prompts.append(prompt)
+        return self.inner.generate_concepts(prompt, n, seed, out_dir)
+
+
+def test_a_requested_profile_stages_the_concepts(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, job_id: UUID,
+    concept_task: UUID,
+) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE jobs SET prompt = 'a steel sword.', requested_profile = 'handheld' WHERE id = :id"),
+            {"id": job_id},
+        )
+    recording = RecordingProvider(provider)
+    run_concept(engine, settings, {"fixture": recording})
+
+    staging = "standing upright on its end, handle at the bottom, its whole length in view"
+    assert recording.prompts == [f"a steel sword, {staging}"]
+    assert all(c["staging"] == staging for c in job_row(engine, job_id).concept_paths)
+
+
+def test_a_suggested_profile_does_not_stage_the_first_round(
+    engine: Engine, settings: Settings, provider: LocalFixtureProvider, job_id: UUID,
+    concept_task: UUID,
+) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE jobs SET prompt = 'a steel sword', suggested_profile = 'handheld', "
+                 "suggested_mode = 'single', classifier_version = 'keywords-1', classifier_status = 'ok' "
+                 "WHERE id = :id"),
+            {"id": job_id},
+        )
+    recording = RecordingProvider(provider)
+    run_concept(engine, settings, {"fixture": recording})
+
+    assert recording.prompts == ["a steel sword"]
+    assert all("staging" not in c for c in job_row(engine, job_id).concept_paths)

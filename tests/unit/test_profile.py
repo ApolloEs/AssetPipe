@@ -55,6 +55,11 @@ def test_the_committed_prop_profile_loads() -> None:
         ({"up_axis": "up"}, r"up_axis must be .* \+X, -X, \+Y"),
         ({"forward_axis": "-Y"}, "must be different"),  # +Y up, -Y forward
         ({"origin": "hinge"}, "origin must be one of"),
+        ({"front_required": "yes"}, "front_required must be true or false"),
+        ({"front_required": 1}, "front_required must be true or false"),
+        ({"staging": 3}, "staging must be one line of text"),
+        ({"staging": "upright\nhandle down"},"staging must be one line of text"),
+        ({"staging": "x" * 201}, "staging must be one line of text"),
         ({"max_triangles": 0}, "max_triangles must be a positive whole number"),
         ({"max_triangles": True}, "max_triangles must be a positive whole number"),
         ({"max_texture_size": 20.5}, "max_texture_size must be a positive whole number"),
@@ -126,7 +131,7 @@ def test_the_committed_foliage_profile_relaxes_only_solid_clauses() -> None:
 
 def test_every_committed_profile_is_listed_and_valid() -> None:
     profiles = list_profiles(PROJECT_ROOT / "profiles")
-    assert [p.name for p in profiles] == ["foliage", "prop"]
+    assert [p.name for p in profiles] == ["character", "foliage", "handheld", "prop", "small_item", "vehicle"]
     assert all(p.description and p.fingerprint.startswith("sha256:") for p in profiles)
 
 
@@ -204,3 +209,44 @@ def test_importing_the_contract_never_loads_bpy() -> None:
     )
     completed = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert completed.returncode == 0, completed.stderr
+
+
+def test_front_and_staging_are_optional_and_never_reach_blender() -> None:
+    plain = parse_profile(VALID, expected_name="prop")
+    assert (plain.front_required, plain.staging) == (False, "")
+    data = {**VALID, "front_required": True, "staging": "  standing upright, handle down. ", "origin": "grip"}
+    profile = parse_profile(data, expected_name="prop")
+    assert profile.front_required is True
+    assert profile.staging == "standing upright, handle down"  # trimmed, no closing full stop
+    assert profile.origin == "grip"
+    values = profile.to_json()
+    assert "front_required" not in values and "staging" not in values
+    assert values["origin"] == "grip"
+
+
+@pytest.mark.parametrize(
+    ("name", "origin", "front_required", "staged"),
+    [
+        ("vehicle", "base_center", True, True),
+        ("character", "base_center", True, True),
+        ("handheld", "grip", True, True),
+        ("small_item", "base_center", False, False),
+        ("prop", "base_center", False, False),
+        ("foliage", "base_center", False, False),
+    ],
+)
+def test_the_committed_profiles_placement_front_and_staging(
+    name: str, origin: str, front_required: bool, staged: bool
+) -> None:
+    profile = load_profile(name, PROJECT_ROOT / "profiles")
+    assert (profile.origin, profile.front_required, bool(profile.staging)) == (origin, front_required, staged)
+    assert profile.relaxed == () or name == "foliage"
+    assert profile.texture_size <= profile.max_texture_size
+
+
+def test_no_keyword_points_to_two_profiles() -> None:
+    seen: dict[str, str] = {}
+    for profile in list_profiles(PROJECT_ROOT / "profiles"):
+        for word in profile.keywords:
+            assert word not in seen, f"{word!r} is in both {seen[word]} and {profile.name}"
+            seen[word] = profile.name

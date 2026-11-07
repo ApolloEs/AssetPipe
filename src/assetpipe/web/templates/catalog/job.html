@@ -81,6 +81,7 @@
       {% if d.confirmed_mode %}<p>Confirmed mode: {{ d.confirmed_mode }}</p>{% endif %}
       {% if d.gate == 'asset' and d.subject.up_axis %}<p>Up axis: <span class="mono">{{ d.subject.up_axis }}</span>
         {% if d.subject.provider_up_axis and d.subject.provider_up_axis != d.subject.up_axis %}<span class="muted">(the generator reported {{ d.subject.provider_up_axis }})</span>{% endif %}</p>{% endif %}
+      {% if d.gate == 'asset' and d.subject.front %}<p>Front: the {{ d.subject.front }} view{% if d.subject.front != 'front' %} <span class="muted">(turned to face +Z)</span>{% endif %}</p>{% endif %}
       {% if d.gate == 'concept' and d.decision != 'accept' %}<p class="muted">Prompt then: {{ d.subject.prompt }}</p>{% endif %}
       {% if d.reason %}<blockquote>{{ d.reason }}</blockquote>{% endif %}
     </li>
@@ -183,6 +184,7 @@
     <span>raw: {{ part.raw_tri_count | thousands }} triangles</span>
     {% if part.normalized_tri_count %}<span>normalized: {{ part.normalized_tri_count | thousands }}</span>{% endif %}
     <span>up axis: {{ part.raw_up_axis or 'unknown' }}</span>
+    {% if part.raw_front %}<span>front: the {{ part.raw_front }} view</span>{% endif %}
     {% if part.mesh_generation %}<span>made with {{ part.mesh_generation | made_with }}</span>{% endif %}
   </p>
   {% endif %}

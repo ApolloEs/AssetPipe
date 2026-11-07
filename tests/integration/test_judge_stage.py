@@ -234,6 +234,32 @@ def test_auto_waits_when_nobody_knows_which_way_is_up(
     assert "which way is up" in judgements(engine, job_id)[0].waiting_reason
 
 
+def test_auto_applies_the_judges_front(
+    engine: Engine, settings: Settings, job_id: UUID, part_job_id: UUID, fake_fixture_provider, auto_on,
+) -> None:
+    at_asset_gate(engine, job_id, part_job_id, "auto")
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE jobs SET profile = 'vehicle' WHERE id = :id"), {"id": job_id})
+    run_judge(engine, settings, FakeJudge(judgement(chosen=None, scores={}, front="left")), fake_fixture_provider,
+              job_id, part_job_id)
+    assert judgements(engine, job_id)[0].outcome == "applied"
+    assert scalar(engine, "SELECT front FROM judgements WHERE job_id = :id", id=job_id) == "left"
+    assert scalar(engine, "SELECT raw_front FROM part_jobs WHERE id = :id", id=part_job_id) == "left"
+
+
+def test_auto_waits_when_a_vehicles_front_is_unknown(
+    engine: Engine, settings: Settings, job_id: UUID, part_job_id: UUID, fake_fixture_provider, auto_on,
+) -> None:
+    at_asset_gate(engine, job_id, part_job_id, "auto")
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE jobs SET profile = 'vehicle' WHERE id = :id"), {"id": job_id})
+    run_judge(engine, settings, FakeJudge(judgement(chosen=None, scores={})), fake_fixture_provider,
+              job_id, part_job_id)
+    (row,) = judgements(engine, job_id)
+    assert (row.outcome, row.waiting_reason) == ("waiting", "the judge could not tell which side is the front")
+    assert scalar(engine, "SELECT status FROM part_jobs WHERE id = :id", id=part_job_id) == "ASSET_REVIEW"
+
+
 # --- when the judge is enqueued ---------------------------------------------------
 
 
@@ -281,7 +307,7 @@ def test_the_timeout_applies_a_confident_suggestion_on_a_gpu_job(
     run_judge(engine, settings, FakeJudge(judgement()), fake_fixture_provider, job_id)
     gates = Gates({"fixture": fake_fixture_provider}, settings.profiles_dir)
     with engine.connect() as conn:
-        assert due(conn, max_regenerates=1) == 1
+        assert due(conn, max_regenerates=1, profiles_dir=settings.profiles_dir) == 1
     with engine.begin() as conn:
         assert apply_due(conn, gates, max_regenerates=1) == 1
     (row,) = judgements(engine, job_id)
@@ -300,7 +326,7 @@ def test_a_doubtful_suggestion_is_never_applied_by_the_timeout(
     at_concept_gate(engine, job_id, "suggest", provider="trellis2")
     run_judge(engine, settings, FakeJudge(judgement(flags=("cropped",))), fake_fixture_provider, job_id)
     with engine.connect() as conn:
-        assert due(conn, max_regenerates=1) == 0
+        assert due(conn, max_regenerates=1, profiles_dir=settings.profiles_dir) == 0
     with engine.begin() as conn:
         assert apply_due(conn, Gates({"fixture": fake_fixture_provider}, settings.profiles_dir), 1) == 0
     (row,) = judgements(engine, job_id)

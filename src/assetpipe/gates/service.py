@@ -26,7 +26,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, Row, text
 
-from assetpipe.contract.profile import ProfileError, load_profile
+from assetpipe.contract.profile import FRONTS, ProfileError, load_profile
 from assetpipe.generation import TRELLIS_PIPELINE_TYPES
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, enqueue
@@ -51,6 +51,15 @@ UP_CHOICES = (
     ("-X", "Top points left"),
 )
 UP_AXES = tuple(axis for axis, _ in UP_CHOICES)
+
+# Which preview view shows the front (decision 0014), as the asset gate offers them
+FRONT_CHOICES = (
+    ("front", "Front view (as generated)"),
+    ("right", "Right view"),
+    ("back", "Back view"),
+    ("left", "Left view"),
+)
+assert tuple(front for front, _ in FRONT_CHOICES) == FRONTS
 
 # What the concept gate reads of a job, to show it and to record what was shown
 CONCEPT_COLUMNS = """
@@ -84,6 +93,7 @@ class AssetDecision:
     decision: str  # one of ASSET_DECISIONS
     reason: str | None = None  # required except on accept
     up_axis: str | None = None  # accept: None keeps what the provider reported
+    front: str | None = None  # accept: the view showing the front; None is "front" unless the profile requires one
     source: str | None = None  # regenerate: another image of the round; None keeps it
     pipeline_type: str | None = None  # regenerate: another resolution
     prompt: str = ""  # back: the amended prompt
@@ -125,6 +135,16 @@ def _clean_reason(decision: str, reason: str | None) -> str | None:
     return reason or None  # an optional note on an accept
 
 
+def front_required(profile: str | None, profiles_dir: Path) -> bool:
+    """Whether a job's profile requires someone to say which side is the front (A3)."""
+    if not profile:
+        return False
+    try:
+        return load_profile(profile, profiles_dir).front_required
+    except ProfileError:
+        return False  # a profile since removed: the contract will refuse the job anyway
+
+
 @dataclass(frozen=True)
 class Gates:
     providers: Mapping[str, Provider]
@@ -134,6 +154,9 @@ class Gates:
         """Edit and Other views need a provider that redraws from a reference image."""
         provider = self.providers.get(provider_name)
         return bool(provider and provider.capabilities().image_editing)
+
+    def front_required(self, profile: str | None) -> bool:
+        return front_required(profile, self.profiles_dir)
 
     # --- concept gate -------------------------------------------------------------
 
@@ -231,7 +254,7 @@ class Gates:
             text(
                 """
                 UPDATE part_jobs SET source_image_path = :chosen, status = 'GENERATING',
-                       raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL,
+                       raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL, raw_front = NULL,
                        mesh_generation = NULL, preview_paths = NULL
                 WHERE job_id = :id AND status = 'GENERATING'
                 RETURNING id
@@ -307,7 +330,7 @@ class Gates:
             text(
                 """
                 SELECT p.job_id, p.status, p.raw_mesh_path, p.raw_tri_count, p.raw_up_axis, p.mesh_generation,
-                       p.source_image_path, j.prompt, j.provider, j.concept_paths, j.concept_views
+                       p.source_image_path, j.prompt, j.provider, j.concept_paths, j.concept_views, j.profile
                 FROM part_jobs p JOIN jobs j ON j.id = p.job_id WHERE p.id = :id FOR UPDATE OF p
                 """
             ),
@@ -328,10 +351,12 @@ class Gates:
             # What this mesh was made with: the part's own record is cleared by
             # a regenerate, this one is kept. Meshes from before migration 0011 have none.
             subject["mesh_generation"] = part.mesh_generation
-        up_axis = None
+        up_axis = front = None
         if d.decision == "accept":
             up_axis = _chosen_up_axis(d.up_axis, part.raw_up_axis)
             subject["up_axis"] = up_axis  # what normalize will rotate from
+            front = _chosen_front(d.front, self.front_required(part.profile))
+            subject["front"] = front  # the side normalize turns to face +Z
         elif d.decision == "regenerate":
             # From another image of the round, and/or at another resolution
             source = d.source or part.source_image_path
@@ -349,8 +374,9 @@ class Gates:
         )
         if d.decision == "accept":
             conn.execute(
-                text("UPDATE part_jobs SET status = 'PROCESSING', raw_up_axis = :up WHERE id = :id"),
-                {"up": up_axis, "id": part_id},
+                text("UPDATE part_jobs SET status = 'PROCESSING', raw_up_axis = :up, raw_front = :front "
+                     "WHERE id = :id"),
+                {"up": up_axis, "front": front, "id": part_id},
             )
             enqueue(conn, NewTask("normalize", part.job_id, part_id))
         elif d.decision == "regenerate":
@@ -358,7 +384,7 @@ class Gates:
                 text(
                     """
                     UPDATE part_jobs SET status = 'GENERATING', source_image_path = :source,
-                           raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL,
+                           raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL, raw_front = NULL,
                            mesh_generation = NULL, preview_paths = NULL
                     WHERE id = :id
                     """
@@ -372,7 +398,7 @@ class Gates:
                 text(
                     """
                     UPDATE part_jobs SET status = 'GENERATING',
-                           raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL,
+                           raw_mesh_path = NULL, raw_tri_count = NULL, raw_up_axis = NULL, raw_front = NULL,
                            mesh_generation = NULL, preview_paths = NULL
                     WHERE id = :id
                     """
@@ -528,6 +554,18 @@ def new_round(conn: Connection, job_id: UUID, old_prompt: str, prompt: str) -> N
             {"id": job_id},
         )
         enqueue(conn, NewTask("classify", job_id))
+
+
+def _chosen_front(chosen: str | None, required: bool) -> str:
+    """The decider's choice; without one, the front as generated, unless the
+    profile requires someone to say (a vehicle, a character: A3)."""
+    if chosen is None:
+        if required:
+            raise Refused("choose which view shows the front")
+        return "front"
+    if chosen not in FRONTS:
+        raise Refused("unknown front")
+    return chosen
 
 
 def _chosen_up_axis(chosen: str | None, known: str | None) -> str:

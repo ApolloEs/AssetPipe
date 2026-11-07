@@ -44,7 +44,7 @@ def make_validate_stage(providers: Mapping[str, Provider]) -> Stage:
             row = conn.execute(
                 text(
                     """
-                    SELECT p.status, p.normalized_glb_path, p.normalized_lods, p.raw_up_axis,
+                    SELECT p.status, p.normalized_glb_path, p.normalized_lods, p.raw_up_axis, p.raw_front,
                            j.declared_size_meters, j.profile, j.confirmed_mode,
                            j.prompt, j.seed, j.provider, j.provider_model_version,
                            EXISTS (SELECT 1 FROM gate_decisions d
@@ -71,6 +71,7 @@ def make_validate_stage(providers: Mapping[str, Provider]) -> Stage:
         expect = Expectation(
             declared_size_meters=row.declared_size_meters,
             raw_up_axis=row.raw_up_axis,
+            raw_front=row.raw_front,
             mode=row.confirmed_mode or "single",
         )
         results = check_mesh(asset, profile, expect)
