@@ -32,6 +32,7 @@ from assetpipe.contract.profile import list_profiles
 from assetpipe.gates.service import (
     CONCEPT_COLUMNS,
     FRONT_CHOICES,
+    PART_CONCEPT_COLUMNS,
     PIPELINE_TYPES,
     UP_CHOICES,
     AssetDecision,
@@ -54,6 +55,8 @@ from assetpipe.kits.plan import (
     plan_from_form,
     plan_warnings,
 )
+from assetpipe.parts import FACTS as PART_FACTS
+from assetpipe.parts import ROUND as PART_ROUND
 from assetpipe.web import services
 
 bp = Blueprint("gates", __name__, url_prefix="/gates")
@@ -326,11 +329,11 @@ def asset_gate() -> str:
     with services().engine.connect() as conn:
         parts = conn.execute(
             text(
-                """
-                SELECT p.id, p.job_id, p.raw_mesh_path, p.raw_tri_count, p.raw_up_axis, p.source_image_path,
-                       p.mesh_generation, p.preview_paths, j.gate_mode,
-                       j.prompt, j.profile, j.provider, j.declared_size_meters, j.selected_concept_path,
-                       j.concept_paths, j.concept_views
+                f"""
+                SELECT p.id, p.job_id, p.name, p.kit_part, p.raw_mesh_path, p.raw_tri_count, p.raw_up_axis,
+                       p.source_image_path, p.mesh_generation, p.preview_paths, j.gate_mode,
+                       {PART_FACTS}, j.provider, j.prompt AS kit_prompt, j.selected_concept_path,
+                       {PART_ROUND}
                 FROM part_jobs p JOIN jobs j ON j.id = p.job_id
                 WHERE p.status = 'ASSET_REVIEW'
                   AND (CAST(:batch AS uuid) IS NULL OR j.batch_id = :batch)
@@ -374,3 +377,75 @@ def decide_asset(part_id: UUID) -> Response:
         return _back("gates.asset_gate", "here")  # still waiting: stay on it
     flash(f"{decision.decision}: recorded", "ok")
     return _back("gates.asset_gate")
+
+
+# --- a kit part's concept gate ----------------------------------------------------
+
+
+@bp.get("/parts")
+def part_gate() -> str:
+    """Each kit part waiting for its image to be picked, beside the kit's anchor."""
+    with services().engine.connect() as conn:
+        parts_waiting = conn.execute(
+            text(
+                f"""
+                SELECT {PART_CONCEPT_COLUMNS} FROM part_jobs p JOIN jobs j ON j.id = p.job_id
+                WHERE p.status = 'CONCEPT_REVIEW' AND p.kit_part IS NOT NULL
+                  AND (CAST(:batch AS uuid) IS NULL OR j.batch_id = :batch)
+                ORDER BY j.created_at, p.job_id, p.ordinal
+                """
+            ),
+            {"batch": _uuid_arg("batch")},
+        ).all()
+        queue, parts_waiting = _queue(conn, parts_waiting)
+        last = {part.id: conn.execute(
+            text("SELECT gate, decision, reason, subject, decided_at FROM gate_decisions "
+                 "WHERE part_job_id = :id ORDER BY decided_at DESC LIMIT 1"),
+            {"id": part.id},
+        ).one_or_none() for part in parts_waiting}
+        pending = {part.id: conn.execute(
+            text("SELECT EXISTS (SELECT 1 FROM tasks WHERE part_job_id = :id AND stage = 'views' "
+                 "AND status IN ('queued', 'leased'))"),
+            {"id": part.id},
+        ).scalar_one() for part in parts_waiting}
+    return render_template(
+        "gates/part_concept.html", parts=parts_waiting, last=last, pending=pending, can_edit=can_edit,
+        queue=queue, queue_url=lambda at=None: queue_url("gates.part_gate", queue, at),
+    )
+
+
+@bp.post("/parts/<uuid:part_id>/views")
+def part_views(part_id: UUID) -> Response:
+    try:
+        with services().engine.begin() as conn:
+            gates().request_part_views(conn, part_id, request.form.get("candidate", ""))
+    except NotFound:
+        abort(404)
+    except Refused as exc:
+        flash(str(exc), "error")
+    else:
+        flash("drawing the other views: back, side and top (about a minute once the GPU is up)", "ok")
+    return _back("gates.part_gate", "here")
+
+
+@bp.post("/parts/<uuid:part_id>")
+def decide_part(part_id: UUID) -> Response:
+    form = request.form
+    decision = ConceptDecision(
+        decision=form.get("decision", ""),
+        reason=form.get("reason"),
+        chosen=form.get("chosen", ""),
+        prompt=form.get("prompt", ""),
+        instruction=form.get("instruction", ""),
+    )
+    try:
+        with services().engine.begin() as conn:
+            gates().decide_part_concept(conn, part_id, decision)
+    except NotFound:
+        abort(404)
+    except Refused as exc:
+        flash(str(exc), "error")
+        return _back("gates.part_gate", "here")
+    flash("part dropped: the kit goes on without it" if decision.decision == "reject"
+          else f"{decision.decision}: recorded", "ok")
+    return _back("gates.part_gate")

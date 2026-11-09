@@ -28,6 +28,7 @@ from sqlalchemy import Connection, text
 from assetpipe.config import PROJECT_ROOT
 from assetpipe.contract.asset import read_gltf_json
 from assetpipe.contract.clauses.optimized import triangle_count
+from assetpipe.parts import settle_job
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import Outcome
 from assetpipe.stages.normalize import blender_command, blender_executable
@@ -112,19 +113,8 @@ def make_catalog_stage(providers: Mapping[str, Provider]) -> Stage:
                 text("UPDATE part_jobs SET status = 'CATALOGED' WHERE id = :id AND status = 'PROCESSING'"),
                 {"id": part_id},
             )
-            # The job is done once every part is cataloged. In single mode: now.
-            conn.execute(
-                text(
-                    """
-                    UPDATE jobs SET status = 'DONE'
-                    WHERE id = :id AND status = 'IN_PROGRESS'
-                      AND NOT EXISTS (
-                          SELECT 1 FROM part_jobs WHERE job_id = :id AND status <> 'CATALOGED'
-                      )
-                    """
-                ),
-                {"id": job_id},
-            )
+            # A single is done now; a kit, once its last part stops, goes to the kit gate
+            settle_job(conn, job_id)
 
         return Outcome(apply=apply)  # the last stage: nothing comes after
 

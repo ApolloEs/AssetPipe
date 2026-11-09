@@ -32,6 +32,7 @@ from sqlalchemy import Connection, text
 from assetpipe import generation
 from assetpipe.contract.profile import load_profile
 from assetpipe.costs.gpu import record_gpu_seconds
+from assetpipe.parts import PROFILE, SEED
 from assetpipe.providers.base import MeshParams, Provider, ProviderError
 from assetpipe.queue.tasks import NewTask, Outcome, enqueue
 from assetpipe.stages import provider_for
@@ -72,8 +73,8 @@ def make_mesh_stage(providers: Mapping[str, Provider]) -> Stage:
         with ctx.engine.connect() as conn:
             part = conn.execute(
                 text(
-                    """
-                    SELECT p.source_image_path, j.provider, j.seed, j.profile, j.generation,
+                    f"""
+                    SELECT p.source_image_path, j.provider, {SEED} AS seed, {PROFILE} AS profile, j.generation,
                            (SELECT count(*) FROM gate_decisions d
                             WHERE d.part_job_id = p.id AND d.gate = 'asset'
                               AND d.decision = 'regenerate') AS regenerations,

@@ -39,6 +39,7 @@ from assetpipe.judge.apply import (
 from assetpipe.judge.core import Judgement
 from assetpipe.judge.stage import concept_round_key
 from assetpipe.llm.config import load_models
+from assetpipe.parts import PROFILE
 from assetpipe.providers import GPU_PROVIDERS
 
 log = logging.getLogger(__name__)
@@ -83,7 +84,7 @@ def _check(
         verdict = rule(_judgement(row), None, concept_situation(job, **common))
         return ("apply", job, None) if verdict.action == APPLY else ("waiting", job, verdict.reason)
     part = conn.execute(
-        text("SELECT p.status, p.raw_mesh_path, p.raw_up_axis, j.profile "
+        text(f"SELECT p.status, p.raw_mesh_path, p.raw_up_axis, {PROFILE} AS profile "
              f"FROM part_jobs p JOIN jobs j ON j.id = p.job_id WHERE p.id = :id{' FOR UPDATE OF p' if lock else ''}"),
         {"id": row.part_job_id},
     ).one()

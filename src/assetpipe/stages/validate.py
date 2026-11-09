@@ -27,6 +27,7 @@ from assetpipe.contract.clauses.lods import Level, d4_lod_chain
 from assetpipe.contract.clauses.provenance import Provenance, f1_provenance_complete
 from assetpipe.contract.profile import load_profile
 from assetpipe.contract.report import Verdict
+from assetpipe.parts import FACTS
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, Outcome
 from assetpipe.stages.verdict import quarantine, record_results, run_gltf_validator
@@ -43,13 +44,14 @@ def make_validate_stage(providers: Mapping[str, Provider]) -> Stage:
         with ctx.engine.connect() as conn:
             row = conn.execute(
                 text(
-                    """
+                    f"""
                     SELECT p.status, p.normalized_glb_path, p.normalized_lods, p.raw_up_axis, p.raw_front,
-                           j.declared_size_meters, j.profile, j.confirmed_mode,
-                           j.prompt, j.seed, j.provider, j.provider_model_version, j.source_image,
+                           {FACTS}, j.confirmed_mode,
+                           j.provider, j.provider_model_version, j.source_image,
+                           -- a kit part's image is accepted at its own concept gate
                            EXISTS (SELECT 1 FROM gate_decisions d
-                                   WHERE d.job_id = j.id AND d.gate = 'concept'
-                                     AND d.decision = 'accept') AS concept_accepted,
+                                   WHERE d.job_id = j.id AND d.gate = 'concept' AND d.decision = 'accept'
+                                     AND (p.kit_part IS NULL OR d.part_job_id = p.id)) AS concept_accepted,
                            EXISTS (SELECT 1 FROM gate_decisions d
                                    WHERE d.part_job_id = p.id AND d.gate = 'asset'
                                      AND d.decision = 'accept') AS asset_accepted

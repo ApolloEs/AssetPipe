@@ -85,6 +85,8 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
     """Build the stage. Providers are passed in, keyed by the name jobs.provider holds."""
 
     def concept(ctx: StageContext) -> Outcome:
+        if ctx.lease.part_job_id is not None:
+            return _part_concepts(ctx, providers, count)
         with ctx.engine.connect() as conn:
             job = conn.execute(
                 text(
@@ -187,3 +189,112 @@ def make_concept_stage(providers: Mapping[str, Provider], *, count: int = CONCEP
         return Outcome(apply=apply)
 
     return concept
+
+
+# --- a kit part ---------------------------------------------------------------------
+
+# What /edit is asked to do with the kit's anchor: the spike's wording (decision 0016)
+PART_INSTRUCTION = "Draw only this one part, on its own, with nothing else from the image: {prompt}"
+
+
+def part_instruction(prompt: str) -> str:
+    return PART_INSTRUCTION.format(prompt=prompt.strip().rstrip("."))
+
+
+def split_methods(n: int, can_edit: bool) -> tuple[int, int]:
+    """How many of a part's n candidates come from the anchor, and how many from the style phrase alone.
+
+    Half and half (decision 0016): the anchor keeps the shapes, but sometimes
+    draws the whole object again; the phrase alone always draws the part,
+    in the kit's colours. A provider that cannot edit draws them all from the phrase.
+    """
+    anchored = n // 2 if can_edit else 0
+    return anchored, n - anchored
+
+
+def _part_concepts(ctx: StageContext, providers: Mapping[str, Provider], count: int) -> Outcome:
+    """A kit part's round: from the kit's anchor and from its style phrase, or an edit of one image.
+
+    The part's prompt is drawn with the kit's style phrase and its profile's
+    staging. Its seeds start from the part's own, which never equals the
+    anchor's (a reused seed redraws the anchor, decision 0016). Only a part
+    still waiting for its round takes it.
+    """
+    part_id = ctx.lease.part_job_id
+    with ctx.engine.connect() as conn:
+        part = conn.execute(
+            text(
+                """
+                SELECT p.status, p.prompt, p.seed, p.profile, p.concept_paths, j.provider,
+                       j.selected_concept_path AS anchor, m.manifest ->> 'style' AS style,
+                       (SELECT count(*) FROM gate_decisions d
+                        WHERE d.part_job_id = p.id AND d.decision = 'regenerate'
+                          AND (d.gate = 'concept' OR d.subject ? 'back_to_concept')) AS regenerations,
+                       (SELECT d.subject -> 'edit' FROM gate_decisions d
+                        WHERE d.part_job_id = p.id ORDER BY d.decided_at DESC LIMIT 1) AS edit
+                FROM part_jobs p JOIN jobs j ON j.id = p.job_id
+                LEFT JOIN kit_manifests m ON m.job_id = j.id
+                WHERE p.id = :id
+                """
+            ),
+            {"id": part_id},
+        ).one()
+    if part.status != "GENERATING" or part.concept_paths is not None:
+        return Outcome()  # decided, dropped or already drawn meanwhile
+
+    provider = provider_for(providers, part.provider)
+    n = min(count, provider.capabilities().max_concepts)
+    seed = concept_seed(part.seed, part.regenerations)
+    described = f"{part.prompt.strip().rstrip('.')}, {part.style}" if part.style else part.prompt
+    drawn: list[tuple[str, object]] = []
+    if part.edit:
+        images = provider.edit_concepts(ctx.absolute(part.edit["from"]), part.edit["instruction"], described,
+                                        n, seed, ctx.workdir / "edit")
+        drawn = [("edit", image) for image in images]
+    else:
+        anchored, phrased = split_methods(n, provider.capabilities().image_editing)
+        if anchored:
+            images = provider.edit_concepts(ctx.absolute(part.anchor), part_instruction(part.prompt), described,
+                                            anchored, seed, ctx.workdir / "anchor")
+            drawn += [("anchor", image) for image in images]
+        staging = _staging(part.profile, ctx.settings.profiles_dir)
+        images = provider.generate_concepts(staged_prompt(described, staging), phrased, seed + anchored,
+                                            ctx.workdir / "style")
+        drawn += [("style", image) for image in images]
+    ctx.check()
+    candidates = [{"path": ctx.relative(image.path), "seed": image.seed, "method": method}
+                  for method, image in drawn]
+
+    def apply(conn: Connection) -> None:
+        conn.execute(
+            text(
+                """
+                UPDATE part_jobs SET concept_paths = CAST(:candidates AS jsonb), concept_views = NULL,
+                                     status = 'CONCEPT_REVIEW'
+                WHERE id = :id AND status = 'GENERATING' AND concept_paths IS NULL
+                """
+            ),
+            {"candidates": json.dumps(candidates), "id": part_id},
+        )
+        conn.execute(
+            text("UPDATE jobs SET provider_model_version = :version "
+                 "WHERE id = :id AND provider_model_version IS NULL"),
+            {"version": provider.model_version, "id": ctx.lease.job_id},
+        )
+        # The generation happened either way, so its cost is recorded either way
+        conn.execute(
+            text(
+                """
+                INSERT INTO cost_events (job_id, part_job_id, task_id, provider, kind, quantity)
+                VALUES (:job_id, :part_id, :task_id, :provider, 'image_generation', :quantity)
+                """
+            ),
+            {"job_id": ctx.lease.job_id, "part_id": part_id, "task_id": ctx.lease.task_id,
+             "provider": part.provider, "quantity": len(drawn)},
+        )
+        record_gpu_seconds(
+            conn, job_id=ctx.lease.job_id, part_job_id=part_id, task_id=ctx.lease.task_id,
+            provider=part.provider, seconds=sum(image.gpu_seconds for _, image in drawn),
+        )
+
+    return Outcome(apply=apply)

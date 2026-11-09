@@ -43,6 +43,7 @@ from assetpipe.contract.clauses.optimized import p1_triangles_preserved
 from assetpipe.contract.clauses.texturing import required_maps_clause
 from assetpipe.contract.profile import load_profile
 from assetpipe.contract.report import ClauseResult, Verdict
+from assetpipe.parts import PROFILE
 from assetpipe.queue.tasks import NewTask, Outcome
 from assetpipe.stages.verdict import quarantine, record_results, run_gltf_validator
 from assetpipe.worker.stage import StageContext, run_subprocess
@@ -78,9 +79,9 @@ def optimize(ctx: StageContext) -> Outcome:
     with ctx.engine.connect() as conn:
         part = conn.execute(
             text(
-                """
+                f"""
                 SELECT p.status, p.normalized_glb_path, p.normalized_tri_count,
-                       p.normalized_lods, j.profile
+                       p.normalized_lods, {PROFILE} AS profile
                 FROM part_jobs p JOIN jobs j ON j.id = p.job_id
                 WHERE p.id = :id
                 """

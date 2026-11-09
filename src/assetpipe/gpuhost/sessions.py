@@ -31,22 +31,30 @@ def read_demand(conn: Connection, since: datetime | None = None) -> Demand:
         text(
             """
             WITH gpu_tasks AS (
-                SELECT t.job_id, t.status, t.created_at,
+                -- what needs the GPU: a job, or one of a kit's parts, so a kit's
+                -- six parts count as six prompts toward GPU_BATCH_START (a single's
+                -- concept and mesh tasks are still one job)
+                SELECT t.job_id, CASE WHEN p.kit_part IS NOT NULL THEN p.id ELSE t.job_id END AS unit,
+                       t.status, t.created_at,
                        CAST(:since AS timestamptz) IS NOT NULL AND t.created_at <= :since AS held
                 FROM tasks t JOIN jobs j ON j.id = t.job_id
+                LEFT JOIN part_jobs p ON p.id = t.part_job_id
                 WHERE j.provider = ANY(:providers) AND t.stage = ANY(:stages)
                     AND t.status IN ('queued', 'leased')
             )
             SELECT
-                (SELECT count(DISTINCT job_id) FROM gpu_tasks) AS waiting,
-                (SELECT count(DISTINCT job_id) FROM gpu_tasks WHERE NOT held) AS fresh,
+                (SELECT count(DISTINCT unit) FROM gpu_tasks) AS waiting,
+                (SELECT count(DISTINCT unit) FROM gpu_tasks WHERE NOT held) AS fresh,
                 (SELECT clock_timestamp() - min(created_at) FROM gpu_tasks
                  WHERE status = 'queued' AND NOT held) AS oldest,
+                -- waiting on a person (or the planner, just before the plan gate)
+                -- to send more GPU work: a kit's plan and part gates hold it too
                 (SELECT count(*) FROM jobs j
                  WHERE j.provider = ANY(:providers)
                    AND j.id NOT IN (SELECT job_id FROM gpu_tasks)
-                   AND (j.status = 'CONCEPT_REVIEW'
-                        OR EXISTS (SELECT 1 FROM part_jobs p WHERE p.job_id = j.id AND p.status = 'ASSET_REVIEW'))
+                   AND (j.status IN ('CONCEPT_REVIEW', 'PLANNING', 'PLAN_REVIEW')
+                        OR EXISTS (SELECT 1 FROM part_jobs p WHERE p.job_id = j.id
+                                   AND p.status IN ('CONCEPT_REVIEW', 'ASSET_REVIEW')))
                 ) AS at_gate
             """
         ),

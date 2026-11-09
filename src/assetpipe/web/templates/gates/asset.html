@@ -18,7 +18,7 @@
 {% set images = images_of(part) %}
 <article class="card">
   <header class="card-head">
-    <h2>{{ part.prompt }}</h2>
+    <h2>{% if part.kit_part %}{{ part.name }} <span class="hint">part of “{{ part.kit_prompt }}”: {{ part.prompt }}</span>{% else %}{{ part.prompt }}{% endif %}</h2>
     <p class="meta">
       <span>{{ part.profile }}</span>
       <span>{{ part.declared_size_meters }} m declared</span>

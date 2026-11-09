@@ -26,6 +26,7 @@ from assetpipe.batches import get_batch
 from assetpipe.cancel import ACTIVE, NotCancellable, cancel_job
 from assetpipe.costs.report import asset_costs, job_costs, session_costs
 from assetpipe.gpuhost.sessions import hold_since
+from assetpipe.parts import FACTS
 from assetpipe.providers import GPU_PROVIDERS
 from assetpipe.queue.tasks import PROVIDER_STAGES
 from assetpipe.web import services
@@ -116,8 +117,8 @@ def catalog() -> str:
         jobs = active_jobs(conn)
         assets = conn.execute(
             text(
-                """
-                SELECT a.part_job_id, p.job_id, j.prompt, j.profile, j.declared_size_meters,
+                f"""
+                SELECT a.part_job_id, p.job_id, p.name, p.kit_part IS NOT NULL AS in_kit, {FACTS},
                        a.glb_path, a.fbx_path, a.thumbnail_path,
                        a.tris_before, a.tris_after, a.bytes_before, a.bytes_after,
                        a.output_licence, a.lods, a.created_at,

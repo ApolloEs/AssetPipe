@@ -24,6 +24,7 @@ from sqlalchemy import Connection, text
 from assetpipe.config import PROJECT_ROOT, Settings
 from assetpipe.contract.clauses.lods import MIN_LEVEL_TRIANGLES
 from assetpipe.contract.profile import load_profile
+from assetpipe.parts import PROFILE, SIZE
 from assetpipe.queue.tasks import NewTask, Outcome
 from assetpipe.stages.optimize import gltfpack_executable
 from assetpipe.worker.stage import StageContext, run_subprocess
@@ -67,8 +68,9 @@ def normalize(ctx: StageContext) -> Outcome:
     with ctx.engine.connect() as conn:
         part = conn.execute(
             text(
-                """
-                SELECT p.raw_mesh_path, p.raw_up_axis, p.raw_front, j.declared_size_meters, j.profile
+                f"""
+                SELECT p.raw_mesh_path, p.raw_up_axis, p.raw_front, {SIZE} AS declared_size_meters,
+                       {PROFILE} AS profile
                 FROM part_jobs p JOIN jobs j ON j.id = p.job_id
                 WHERE p.id = :id
                 """

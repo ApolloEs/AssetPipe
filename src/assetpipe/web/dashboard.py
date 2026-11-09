@@ -23,8 +23,19 @@ from sqlalchemy import Connection, text
 
 from assetpipe import batches
 from assetpipe.contract import CONTRACT_VERSION
-from assetpipe.costs.report import charged_today, cost_by_day, cost_by_stage, session_costs
-from assetpipe.gpuhost.sessions import fast_path_stats, hold_since, open_session, read_demand
+from assetpipe.costs.report import (
+    charged_today,
+    cost_by_day,
+    cost_by_stage,
+    session_costs,
+)
+from assetpipe.gpuhost.sessions import (
+    fast_path_stats,
+    hold_since,
+    open_session,
+    read_demand,
+)
+from assetpipe.parts import PROFILE, PROMPT
 from assetpipe.web import services
 from assetpipe.web.gpu import manager_state
 
@@ -164,8 +175,8 @@ def _quarantined(conn: Connection) -> list[dict[str, Any]]:
     """Each quarantined part with the hard clauses that refused it."""
     rows = conn.execute(
         text(
-            """
-            SELECT p.id AS part_id, p.job_id, p.updated_at, j.prompt, j.profile,
+            f"""
+            SELECT p.id AS part_id, p.job_id, p.updated_at, {PROMPT} AS prompt, {PROFILE} AS profile,
                    v.clause, v.lod, v.detail
             FROM part_jobs p
             JOIN jobs j ON j.id = p.job_id

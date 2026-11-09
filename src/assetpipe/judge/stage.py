@@ -57,15 +57,16 @@ from assetpipe.judge.core import (
 )
 from assetpipe.llm.backends import Usage
 from assetpipe.llm.config import load_models
+from assetpipe.parts import FACTS, PROFILE
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import Outcome
 from assetpipe.worker.stage import Stage, StageContext
 
 log = logging.getLogger(__name__)
 
-PART_COLUMNS = """
+PART_COLUMNS = f"""
     p.id, p.job_id, p.status, p.raw_mesh_path, p.raw_up_axis, p.source_image_path, p.preview_paths,
-    j.prompt, j.declared_size_meters, j.profile, j.gate_mode
+    {FACTS}, j.gate_mode
 """
 
 
@@ -219,7 +220,7 @@ def _asset(ctx: StageContext, judge: Judge | None, gates: Gates) -> Outcome:
 
     def apply(conn: Connection) -> None:
         locked = conn.execute(
-            text("SELECT p.status, p.raw_mesh_path, p.raw_up_axis, j.gate_mode, j.profile "
+            text(f"SELECT p.status, p.raw_mesh_path, p.raw_up_axis, j.gate_mode, {PROFILE} AS profile "
                  "FROM part_jobs p JOIN jobs j ON j.id = p.job_id WHERE p.id = :id FOR UPDATE OF p"),
             {"id": part_id},
         ).one()

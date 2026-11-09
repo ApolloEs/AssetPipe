@@ -27,9 +27,11 @@ from uuid import UUID
 
 from sqlalchemy import Connection, Row, text
 
+from assetpipe import parts
 from assetpipe.contract.profile import FRONTS, ProfileError, list_profiles, load_profile
 from assetpipe.generation import TRELLIS_PIPELINE_TYPES
-from assetpipe.kits.plan import KitPlan, parse_plan
+from assetpipe.kits.plan import MAX_PART_PROMPT, KitPlan, parse_plan
+from assetpipe.parts import settle_job
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, enqueue
 from assetpipe.uploads import upload_candidate
@@ -40,6 +42,10 @@ USER = "user"
 CONCEPT_DECISIONS = ("accept", "regenerate", "edit", "kill")
 ASSET_DECISIONS = ("accept", "regenerate", "back", "reject")
 PLAN_DECISIONS = ("accept", "regenerate", "kill")
+# A kit part's concept gate: reject drops the part alone, never the kit
+PART_CONCEPT_DECISIONS = ("accept", "regenerate", "edit", "reject")
+# Far from any seed of the job's own rounds (1000 apart per regenerate): decision 0016
+PART_SEED_STRIDE = 1_000_000
 MAX_PROMPT = 2000
 MAX_INSTRUCTION = 500
 PIPELINE_TYPES = TRELLIS_PIPELINE_TYPES  # what the asset gate offers a regenerate
@@ -77,6 +83,12 @@ CONCEPT_COLUMNS = f"""
     requested_mode, suggested_mode, requested_profile, suggested_profile,
     suggestion_reason, classifier_status, classifier_version, gate_mode, source_image,
     {GATE_PROFILE} AS gate_profile
+"""
+# What a kit part's concept gate reads, with the kit's anchor and its provider
+PART_CONCEPT_COLUMNS = """
+    p.id, p.job_id, p.name, p.status, p.prompt, p.declared_size_meters, p.profile, p.seed,
+    p.concept_paths, p.concept_views, p.kit_part, p.updated_at,
+    j.provider, j.prompt AS kit_prompt, j.selected_concept_path AS anchor, j.batch_id
 """
 UPLOAD_NO_REGENERATE = ("this job starts from your own image: a regenerate would draw new images from the "
                         "description instead. Edit it, or kill the job and submit another")
@@ -395,11 +407,46 @@ class Gates:
         )
         enqueue(conn, NewTask("kit_plan", job_id))
 
+    def _accept_plan(
+        self, conn: Connection, job_id: UUID, job: Row, plan: KitPlan, reason: str | None, decided_by: str,
+    ) -> UUID:
+        """The plan as accepted is kept, and each of its parts starts: a part row, then its concepts.
+
+        Ordinals continue after any earlier part (one left by Back to the
+        concept gate). Each part's seed is far from the job's, so it never
+        equals the anchor's: reusing it redraws the anchor (decision 0016).
+        """
+        manifest = plan.to_json()
+        decision_id = _record(conn, job_id=job_id, gate="plan", decision="accept", reason=reason,
+                              decided_by=decided_by, subject={"plan": manifest})
+        conn.execute(text("UPDATE kit_manifests SET manifest = CAST(:m AS jsonb) WHERE job_id = :id"),
+                     {"m": json.dumps(manifest), "id": job_id})
+        first = conn.execute(text("SELECT coalesce(max(ordinal) + 1, 0) FROM part_jobs WHERE job_id = :id"),
+                             {"id": job_id}).scalar_one()
+        for i, part in enumerate(plan.parts):
+            spec = part.to_json()
+            kit_part = {key: spec[key] for key in ("key", "pivot", "box_m", "count", "placements")}
+            part_id = conn.execute(
+                text(
+                    """
+                    INSERT INTO part_jobs (job_id, name, ordinal, prompt, declared_size_meters, profile, seed, kit_part)
+                    VALUES (:job_id, :name, :ordinal, :prompt, :size, :profile, :seed, CAST(:kit_part AS jsonb))
+                    RETURNING id
+                    """
+                ),
+                {"job_id": job_id, "name": part.name, "ordinal": first + i, "prompt": part.prompt,
+                 "size": part.size_m, "profile": part.profile, "seed": part_seed(job.seed, i),
+                 "kit_part": json.dumps(kit_part)},
+            ).scalar_one()
+            enqueue(conn, NewTask("concept", job_id, part_id))
+        conn.execute(text("UPDATE jobs SET status = 'IN_PROGRESS' WHERE id = :id"), {"id": job_id})
+        return decision_id
+
     def _lock_plan_job(self, conn: Connection, job_id: UUID) -> Row:
         job = conn.execute(
             text(
                 """
-                SELECT j.status, m.manifest FROM jobs j LEFT JOIN kit_manifests m ON m.job_id = j.id
+                SELECT j.status, j.seed, m.manifest FROM jobs j LEFT JOIN kit_manifests m ON m.job_id = j.id
                 WHERE j.id = :id FOR UPDATE OF j
                 """
             ),
@@ -432,8 +479,7 @@ class Gates:
         reason = _clean_reason(d.decision, d.reason)
         job = self._lock_plan_job(conn, job_id)
         if d.decision == "accept":
-            self._checked_plan(d.plan)
-            raise Refused("the plan is valid, and saved if you pressed Save: generating parts comes with the next chunk")
+            return self._accept_plan(conn, job_id, job, self._checked_plan(d.plan), reason, decided_by)
         # What was on the gate when it was sent back or stopped: a new draft replaces it
         decision_id = _record(conn, job_id=job_id, gate="plan", decision=d.decision, reason=reason,
                               decided_by=decided_by, subject={"plan": job.manifest})
@@ -443,6 +489,80 @@ class Gates:
         else:
             conn.execute(text("UPDATE jobs SET status = 'KILLED' WHERE id = :id"), {"id": job_id})
         return decision_id
+
+    # --- a kit part's concept gate -------------------------------------------------
+
+    def lock_concept_part(self, conn: Connection, part_id: UUID) -> Row:
+        part = conn.execute(
+            text(f"SELECT {PART_CONCEPT_COLUMNS} FROM part_jobs p JOIN jobs j ON j.id = p.job_id "
+                 "WHERE p.id = :id FOR UPDATE OF p"),
+            {"id": part_id},
+        ).one_or_none()
+        if part is None or part.kit_part is None:
+            raise NotFound(f"no kit part {part_id}")
+        if part.status != "CONCEPT_REVIEW":
+            raise Refused("this part was already decided")
+        return part
+
+    def decide_part_concept(
+        self, conn: Connection, part_id: UUID, d: ConceptDecision, *, decided_by: str = USER,
+    ) -> UUID:
+        """Accept one of a kit part's images (it is meshed next), draw again, edit one, or drop the part.
+
+        The kit's mode and the part's profile were settled at the concept and
+        plan gates, so nothing is confirmed here. Dropping a part stops it
+        alone: the kit goes on, and the kit gate shows what is missing.
+        """
+        if d.decision not in PART_CONCEPT_DECISIONS:
+            raise Refused("unknown decision")
+        reason = _clean_reason(d.decision, d.reason)
+        part = self.lock_concept_part(conn, part_id)
+        record = dict(job_id=part.job_id, part_job_id=part_id, gate="concept", decided_by=decided_by)
+        if d.decision == "accept":
+            chosen = _chosen_image(part, d.chosen)
+            decision_id = _record(conn, **record, decision="accept", reason=reason,
+                                  subject=_part_concept_subject(part, chosen))
+            conn.execute(
+                text("UPDATE part_jobs SET source_image_path = :chosen, status = 'GENERATING' WHERE id = :id"),
+                {"chosen": chosen, "id": part_id},
+            )
+            enqueue(conn, NewTask("mesh", part.job_id, part_id))
+        elif d.decision == "reject":
+            decision_id = _record(conn, **record, decision="reject", reason=reason,
+                                  subject=_part_concept_subject(part, None))
+            conn.execute(text("UPDATE part_jobs SET status = 'REJECTED' WHERE id = :id"), {"id": part_id})
+            settle_job(conn, part.job_id)
+        else:
+            prompt = d.prompt.strip() or part.prompt
+            if len(prompt) > MAX_PART_PROMPT:
+                raise Refused(f"the prompt must be at most {MAX_PART_PROMPT} characters")
+            subject = _part_concept_subject(part, None)
+            if d.decision == "edit":
+                instruction = d.instruction.strip()
+                if not instruction or len(instruction) > MAX_INSTRUCTION:
+                    raise Refused(f"say what to change, in at most {MAX_INSTRUCTION} characters")
+                if not self.can_edit(part.provider):
+                    raise Refused(f"the {part.provider} provider cannot edit an image")
+                subject["edit"] = {"from": _chosen_image(part, d.chosen), "instruction": instruction}
+                reason = reason or f"edit: {instruction}"
+            decision_id = _record(conn, **record, decision="regenerate", reason=reason, subject=subject)
+            part_new_round(conn, part.job_id, part_id, prompt)
+        return decision_id
+
+    def request_part_views(self, conn: Connection, part_id: UUID, candidate_index: str) -> None:
+        """Other views (back, side, top) of one of a kit part's candidates."""
+        part = self.lock_concept_part(conn, part_id)
+        if not self.can_edit(part.provider):
+            raise Refused(f"the {part.provider} provider cannot draw other views")
+        candidate = _candidate(part, candidate_index)
+        if candidate in (part.concept_views or {}):
+            raise Refused("other views of this candidate are already drawn or on their way")
+        conn.execute(
+            text("UPDATE part_jobs SET concept_views = jsonb_set(coalesce(concept_views, '{}'::jsonb), "
+                 "ARRAY[:path], '[]'::jsonb) WHERE id = :id"),
+            {"path": candidate, "id": part_id},
+        )
+        enqueue(conn, NewTask("views", part.job_id, part_id))
 
     # --- asset gate ---------------------------------------------------------------
 
@@ -456,9 +576,9 @@ class Gates:
         # Lock order everywhere: part, then job. Opposite orders can deadlock.
         part = conn.execute(
             text(
-                """
+                f"""
                 SELECT p.job_id, p.status, p.raw_mesh_path, p.raw_tri_count, p.raw_up_axis, p.mesh_generation,
-                       p.source_image_path, j.prompt, j.provider, j.concept_paths, j.concept_views, j.profile
+                       p.source_image_path, p.kit_part, j.provider, {parts.FACTS}, {parts.ROUND}
                 FROM part_jobs p JOIN jobs j ON j.id = p.job_id WHERE p.id = :id FOR UPDATE OF p
                 """
             ),
@@ -533,23 +653,17 @@ class Gates:
                 ),
                 {"id": part_id},
             )
-            new_round(conn, part.job_id, part.prompt, subject["prompt"], edit="edit" in subject)
+            if part.kit_part is not None:
+                # A kit part has its own concept round, drawn in the kit's style again
+                if len(subject["prompt"]) > MAX_PART_PROMPT:
+                    raise Refused(f"a part's prompt must be at most {MAX_PART_PROMPT} characters")
+                part_new_round(conn, part.job_id, part_id, subject["prompt"])
+            else:
+                new_round(conn, part.job_id, part.prompt, subject["prompt"], edit="edit" in subject)
         else:
             conn.execute(text("UPDATE part_jobs SET status = 'REJECTED' WHERE id = :id"), {"id": part_id})
-            # Stopped by a person: KILLED, once no part can still succeed.
-            conn.execute(
-                text(
-                    """
-                    UPDATE jobs SET status = 'KILLED'
-                    WHERE id = :id AND status = 'IN_PROGRESS'
-                      AND NOT EXISTS (
-                          SELECT 1 FROM part_jobs
-                          WHERE job_id = :id AND status NOT IN ('REJECTED', 'FAILED')
-                      )
-                    """
-                ),
-                {"id": part.job_id},
-            )
+            # Stopped by a person: a single is KILLED now, a kit goes on with its other parts
+            settle_job(conn, part.job_id)
         return decision_id
 
     def _back_to_concept_subject(self, d: AssetDecision, part: Row) -> dict[str, Any]:
@@ -703,6 +817,43 @@ def new_round(conn: Connection, job_id: UUID, old_prompt: str, prompt: str, *, e
             {"id": job_id},
         )
         enqueue(conn, NewTask("classify", job_id))
+
+
+def part_seed(job_seed: int, index: int) -> int:
+    """A kit part's base seed: never the anchor's, which is a seed of the job's own rounds
+    (job seed + 1000 per regenerate + its place in the round)."""
+    return job_seed + PART_SEED_STRIDE * (index + 1)
+
+
+def part_new_round(conn: Connection, job_id: UUID, part_id: UUID, prompt: str) -> None:
+    """A kit part back to drawing: its round cleared, its prompt kept or amended, a concept task.
+
+    What to redraw, if anything, the concept stage reads from the decision
+    that started the round (its subject's edit).
+    """
+    conn.execute(
+        text(
+            """
+            UPDATE part_jobs SET status = 'GENERATING', prompt = :prompt,
+                   concept_paths = NULL, concept_views = NULL, source_image_path = NULL
+            WHERE id = :id
+            """
+        ),
+        {"prompt": prompt, "id": part_id},
+    )
+    enqueue(conn, NewTask("concept", job_id, part_id))
+
+
+def _part_concept_subject(part: Row, chosen: str | None) -> dict[str, Any]:
+    """What a kit part's concept gate showed: its prompt, its round, the kit's anchor."""
+    return {
+        "prompt": part.prompt,
+        "candidates": part.concept_paths or [],
+        "views": part.concept_views or {},
+        "chosen": chosen,
+        "part": part.name,
+        "anchor": part.anchor,
+    }
 
 
 def _chosen_front(chosen: str | None, required: bool) -> str:

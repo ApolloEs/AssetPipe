@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% from "gates/_queue.html" import queue_bar, back_fields %}
+{% block title %}Part gate{% endblock %}
+
+{% block head %}
+{% if pending.values() | select | list %}
+<meta http-equiv="refresh" content="15">
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<h1>Part gate</h1>
+<p class="lead">Each part of a kit, drawn on its own in the kit's style. Pick the image its mesh is made from:
+  the one that shows this part alone, whole, and looking like it belongs with the anchor.</p>
+{{ queue_bar(queue, queue_url, 'gates.part_gate', [('1–9', 'pick a candidate'), ('a', 'accept'),
+   ('e', 'edit the chosen image: type, then Ctrl+Enter'), ('r', 'regenerate: give a reason, then Ctrl+Enter')]) }}
+
+{% for part in parts %}
+{% set editing = can_edit(part.provider) %}
+{% set d = last[part.id] %}
+<article class="card">
+  <header class="card-head">
+    <h2>{{ part.name }} <span class="hint">part of “{{ part.kit_prompt }}”</span></h2>
+    <p class="meta">
+      <span>{{ part.declared_size_meters }} m</span>
+      <span>{{ part.profile }}</span>
+      {% if part.kit_part.count and part.kit_part.count > 1 %}<span>used {{ part.kit_part.count }} times</span>{% endif %}
+      <span class="mono">{{ part.id }}</span>
+    </p>
+    {% if d %}
+    <p class="history">This round follows
+      {% if d.subject.edit %}an edit: <q>{{ d.subject.edit.instruction }}</q>
+      {% elif d.subject.back_to_concept %}the asset gate sending it back{% if d.reason %}: <q>{{ d.reason }}</q>{% endif %}
+      {% else %}a regenerate{% if d.reason %}: <q>{{ d.reason }}</q>{% endif %}{% endif %}</p>
+    {% endif %}
+  </header>
+
+  <form method="post" action="{{ url_for('gates.decide_part', part_id=part.id) }}" data-review>
+    {{ back_fields(queue, queue_url, part.id) }}
+    <div class="plan-anchor">
+      <figure>
+        <img src="{{ url_for('files', stored=part.anchor) }}" alt="The kit's style anchor">
+        <figcaption class="hint">The kit's anchor</figcaption>
+      </figure>
+      <fieldset class="candidates">
+        <legend>Candidates <span class="hint">“from the anchor”: redrawn from the anchor image, keeps its shapes but may draw the whole object again;
+          “from the style”: drawn from the words alone, always the part, in the kit's colours</span></legend>
+        {% for candidate in part.concept_paths or [] %}
+        {% set i = loop.index0 %}
+        {% set views = (part.concept_views or {}).get(candidate.path) %}
+        <div class="candidate-group">
+          <label class="candidate">
+            <input type="radio" name="chosen" value="{{ i }}">
+            <img src="{{ url_for('files', stored=candidate.path) }}" alt="Candidate {{ loop.index }}">
+            <span class="tag">{{ {"anchor": "from the anchor", "style": "from the style", "edit": "edited"}.get(candidate.method, candidate.method) }}</span>
+            <span class="mono">seed {{ candidate.seed }}</span>
+          </label>
+          {% if views %}
+            {% for view in views %}
+            <label class="candidate candidate-view">
+              <input type="radio" name="chosen" value="{{ i }}:{{ view.view }}">
+              <img src="{{ url_for('files', stored=view.path) }}" alt="Candidate {{ i + 1 }} from the {{ view.view }}">
+              <span>{{ view.view }}</span>
+            </label>
+            {% endfor %}
+          {% elif views is not none %}
+            <p class="muted">drawing the other views…</p>
+          {% elif editing %}
+            <button type="submit" class="small" formaction="{{ url_for('gates.part_views', part_id=part.id) }}"
+                    name="candidate" value="{{ i }}">Other views</button>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </fieldset>
+    </div>
+
+    {% if editing %}
+    <label class="field">Edit the chosen image <span class="hint">what to change, e.g. "remove the hull, only the thruster"; new candidates are redrawn from it</span>
+      <input type="text" name="instruction" maxlength="500">
+    </label>
+    {% endif %}
+    <label class="field">Prompt <span class="hint">what this part's images are drawn from; change it to change them. The kit's style is added for you.</span>
+      <input type="text" name="prompt" maxlength="500" value="{{ part.prompt }}">
+    </label>
+    <label class="field">Reason <span class="hint">required for Regenerate and Drop part; recorded</span>
+      <textarea name="reason" rows="2"></textarea>
+    </label>
+
+    <div class="actions">
+      <button name="decision" value="accept" class="primary">Accept</button>
+      {% if editing %}<button name="decision" value="edit">Edit</button>{% endif %}
+      <button name="decision" value="regenerate">Regenerate</button>
+      <button name="decision" value="reject" class="danger">Drop part</button>
+    </div>
+  </form>
+</article>
+{% else %}
+<p class="empty">No kit parts are waiting for their image{% if queue.batch %} in this batch{% endif %}.</p>
+{% endfor %}
+{% endblock %}

@@ -39,7 +39,7 @@ OPEN = ("renting", "booting", "ready", "releasing")
 class Demand:
     """What waits for the GPU, read at one moment."""
 
-    waiting: int  # jobs with a GPU task queued or running
+    waiting: int  # jobs, or a kit's parts, with a GPU task queued or running
     at_gate: int = 0  # jobs whose next GPU task waits on a reviewer
     oldest_wait: timedelta | None = None  # how long the oldest queued GPU task has waited (held ones aside)
     held: int = 0  # of `waiting`, jobs held back by a release: they run on the next GPU, but rent none

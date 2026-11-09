@@ -19,6 +19,7 @@ from assetpipe.config import Settings
 from assetpipe.contract import CONTRACT_VERSION
 from assetpipe.contract.profile import Profile
 from assetpipe.contract.report import ClauseResult
+from assetpipe.parts import settle_job
 from assetpipe.worker.stage import StageContext, run_subprocess
 
 GLTF_VALIDATOR_TIMEOUT_SECONDS = 120.0
@@ -103,21 +104,9 @@ def quarantine(conn: Connection, part_id, job_id) -> None:
         text("UPDATE part_jobs SET status = 'QUARANTINED' WHERE id = :id AND status = 'PROCESSING'"),
         {"id": part_id},
     )
-    # The machine refused the output, so the job failed, once no part can
-    # still succeed. In single mode that is now. The part says why.
-    conn.execute(
-        text(
-            """
-            UPDATE jobs SET status = 'FAILED'
-            WHERE id = :id AND status = 'IN_PROGRESS'
-              AND NOT EXISTS (
-                  SELECT 1 FROM part_jobs
-                  WHERE job_id = :id AND status NOT IN ('FAILED', 'REJECTED', 'QUARANTINED')
-              )
-            """
-        ),
-        {"id": job_id},
-    )
+    # The machine refused the output: a single has failed now, a kit goes on
+    # with its other parts. The part says why.
+    settle_job(conn, job_id)
 
 
 def _plain(value: Any) -> Any:

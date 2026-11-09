@@ -24,6 +24,7 @@ from pathlib import Path
 from sqlalchemy import Connection, Engine, text
 
 from assetpipe.config import Settings
+from assetpipe.parts import settle_job
 from assetpipe.queue.heartbeat import LeaseKeeper
 from assetpipe.queue.sweeper import start_sweeper
 from assetpipe.queue.tasks import (
@@ -90,26 +91,13 @@ def mark_owners_failed(conn: Connection, dead: Sequence[DeadTask]) -> None:
             text(
                 """
                 UPDATE part_jobs SET status = 'FAILED'
-                WHERE id = :id AND status IN ('GENERATING', 'ASSET_REVIEW', 'PROCESSING')
+                WHERE id = :id AND status IN ('GENERATING', 'CONCEPT_REVIEW', 'ASSET_REVIEW', 'PROCESSING')
                 """
             ),
             {"id": task.part_job_id},
         )
-        # The job fails once none of its parts can still succeed. In single
-        # mode that is as soon as its one part fails.
-        conn.execute(
-            text(
-                """
-                UPDATE jobs SET status = 'FAILED'
-                WHERE id = :id AND status = 'IN_PROGRESS'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM part_jobs
-                      WHERE job_id = :id AND status NOT IN ('FAILED', 'REJECTED')
-                  )
-                """
-            ),
-            {"id": task.job_id},
-        )
+        # A single fails with its one part; a kit goes on with its others
+        settle_job(conn, task.job_id)
 
 def attempt_dir(settings: Settings, lease: Lease) -> Path:
     """This attempt's private directory. tokens never repeat so it is always new"""

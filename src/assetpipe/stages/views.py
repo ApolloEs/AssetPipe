@@ -10,6 +10,9 @@ enqueueing this job-level task. The stage draws every candidate still waiting
 It writes only while the job is still at the concept gate and the candidate
 is still one of its candidates; a list already filled is left alone, so a
 second task finds nothing to do.
+
+A kit part's concept gate asks the same way, on part_jobs: the task then
+names the part, and the part's own round and prompt are used.
 """
 
 from __future__ import annotations
@@ -30,11 +33,20 @@ VIEWS = ("back", "side", "top")
 
 def make_views_stage(providers: Mapping[str, Provider]) -> Stage:
     def views(ctx: StageContext) -> Outcome:
+        part_id = ctx.lease.part_job_id
+        table, owner = ("part_jobs", part_id) if part_id else ("jobs", ctx.lease.job_id)
         with ctx.engine.connect() as conn:
-            job = conn.execute(
-                text("SELECT prompt, provider, status, concept_paths, concept_views FROM jobs WHERE id = :id"),
-                {"id": ctx.lease.job_id},
-            ).one()
+            if part_id:
+                job = conn.execute(
+                    text("SELECT p.prompt, j.provider, p.status, p.concept_paths, p.concept_views "
+                         "FROM part_jobs p JOIN jobs j ON j.id = p.job_id WHERE p.id = :id"),
+                    {"id": part_id},
+                ).one()
+            else:
+                job = conn.execute(
+                    text("SELECT prompt, provider, status, concept_paths, concept_views FROM jobs WHERE id = :id"),
+                    {"id": ctx.lease.job_id},
+                ).one()
         if job.status != "CONCEPT_REVIEW":
             return Outcome()  # decided meanwhile: nobody will look at the views
         seeds = {c["path"]: c["seed"] for c in job.concept_paths or []}
@@ -58,28 +70,28 @@ def make_views_stage(providers: Mapping[str, Provider]) -> Stage:
             for path, views_of in drawn.items():
                 conn.execute(
                     text(
-                        """
-                        UPDATE jobs SET concept_views = jsonb_set(concept_views, ARRAY[:path], CAST(:views AS jsonb))
+                        f"""
+                        UPDATE {table} SET concept_views = jsonb_set(concept_views, ARRAY[:path], CAST(:views AS jsonb))
                         WHERE id = :id AND status = 'CONCEPT_REVIEW'
                           AND concept_views -> :path = '[]'::jsonb
                           AND concept_paths @> CAST(:candidate AS jsonb)
                         """
                     ),
-                    {"id": ctx.lease.job_id, "path": path, "views": json.dumps(views_of),
+                    {"id": owner, "path": path, "views": json.dumps(views_of),
                      "candidate": json.dumps([{"path": path}])},
                 )
             # The generation happened either way, so its cost is recorded either way
             conn.execute(
                 text(
                     """
-                    INSERT INTO cost_events (job_id, task_id, provider, kind, quantity)
-                    VALUES (:job_id, :task_id, :provider, 'image_generation', :quantity)
+                    INSERT INTO cost_events (job_id, part_job_id, task_id, provider, kind, quantity)
+                    VALUES (:job_id, :part_id, :task_id, :provider, 'image_generation', :quantity)
                     """
                 ),
-                {"job_id": ctx.lease.job_id, "task_id": ctx.lease.task_id, "provider": job.provider,
+                {"job_id": ctx.lease.job_id, "part_id": part_id, "task_id": ctx.lease.task_id, "provider": job.provider,
                  "quantity": sum(len(v) for v in drawn.values())},
             )
-            record_gpu_seconds(conn, job_id=ctx.lease.job_id, task_id=ctx.lease.task_id,
+            record_gpu_seconds(conn, job_id=ctx.lease.job_id, part_job_id=part_id, task_id=ctx.lease.task_id,
                                provider=job.provider, seconds=seconds)
 
         return Outcome(apply=apply)
