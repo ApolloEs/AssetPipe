@@ -183,7 +183,16 @@ def test_the_gate_shows_the_table_and_the_anchor(client, plan_job: UUID) -> None
     assert 'value="Thruster"' in page
     assert ANCHOR in page
     assert 'name="style"' in page
-    assert 'name="part-3-name"' in page  # the spare rows
+    assert 'name="part-3-name"' in page  # the spare parts, under Add parts
+    assert ">bottom</option>" in page  # the origin in words, not min / mid / max
+
+
+def test_remove_drops_a_part(client, engine: Engine, plan_job: UUID) -> None:
+    form = table(decision="save", **{"part-1-name": "Fin", "part-1-prompt": "a fin", "part-1-size": "0.5",
+                                     "part-1-profile": "prop", "part-1-count": "1", "part-1-pivot-x": "mid",
+                                     "part-1-pivot-y": "min", "part-1-pivot-z": "mid", "part-0-remove": "1"})
+    assert client.post(f"/gates/plan/{plan_job}", data=form).status_code == 303
+    assert [p["name"] for p in one(engine, "SELECT manifest FROM kit_manifests").manifest["parts"]] == ["Fin"]
 
 
 def test_the_gate_is_empty_once_nothing_waits(client, concept_job: UUID) -> None:

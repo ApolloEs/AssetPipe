@@ -220,16 +220,26 @@ details.look-closer summary { cursor: pointer; color: var(--muted); }
 kbd { font-family: var(--mono); font-size: 0.8em; padding: 0 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--bg); }
 a.tile[aria-disabled="true"] { pointer-events: none; opacity: .6; }
 
-/* The plan gate */
+/* The plan gate: one card per part, every field labelled */
 .plan-anchor { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; margin-bottom: 12px; }
 .plan-anchor figure { margin: 0; }
 .plan-anchor img { display: block; width: 160px; height: 160px; object-fit: contain; border: 1px solid var(--line); border-radius: 6px; }
 .plan-kit-fields { display: grid; gap: 10px; flex: 1 1 280px; }
-.plan-table td { vertical-align: top; }
-.plan-table input, .plan-table textarea, .plan-table select { width: 100%; min-width: 0; box-sizing: border-box; }
-.plan-table td:first-child { min-width: 110px; }
-.plan-wide { min-width: 240px; }
-.plan-table td:last-child { min-width: 130px; }
-.plan-number { max-width: 80px; }
-.plan-pivot, .plan-box { display: grid; gap: 2px; min-width: 84px; }
+.plan-number { max-width: 120px; }
+.plan-parts { display: grid; gap: 12px; }
+.plan-part { border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px 14px; margin: 0; display: grid; gap: 12px; min-width: 0; }
+.plan-part > legend { font-weight: 700; padding: 0 6px; }
+.plan-part input, .plan-part textarea, .plan-part select { width: 100%; min-width: 0; box-sizing: border-box; }
+.plan-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 14px; align-items: start; }
+.plan-origin { border: 0; padding: 0; margin: 0; display: grid; gap: 6px; min-width: 0; }
+.plan-origin > legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
+.plan-more { border-top: 1px dashed var(--line); padding-top: 8px; }
+.plan-more > summary { cursor: pointer; font-weight: 600; }
+.plan-more[open] > summary { margin-bottom: 8px; }
+.plan-more .plan-row { margin-top: 6px; }
+.plan-remove { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-weight: 400; }
+.plan-part .plan-remove input { width: auto; }
+.plan-add { border: 1px dashed var(--line); border-radius: 8px; padding: 10px 14px; }
+.plan-add > summary { cursor: pointer; font-weight: 600; }
+.plan-add[open] > summary { margin-bottom: 10px; }
 .plan-warnings { margin: 8px 0; padding: 8px 8px 8px 28px; border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); }

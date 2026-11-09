@@ -315,13 +315,14 @@ def placements_to_text(placements: Any) -> str:
 
 
 def plan_from_form(form: Mapping[str, str]) -> dict[str, Any]:
-    """The plan table's fields as a plan, typed values kept: parse_plan names what is wrong,
-    and the table can show it again as typed. A row with no name and no prompt is not a part."""
+    """The plan form's fields as a plan, typed values kept: parse_plan names what is wrong,
+    and the form can show it again as typed. A part ticked Remove, or with no name and
+    no prompt, is not a part."""
     numbers = sorted({int(m.group(1)) for key in form if (m := re.fullmatch(r"part-(\d+)-name", key))})
     parts = []
     for i in numbers:
         field = lambda name: form.get(f"part-{i}-{name}", "")  # noqa: B023 - used at once
-        if not field("name").strip() and not field("prompt").strip():
+        if field("remove") or (not field("name").strip() and not field("prompt").strip()):
             continue
         sides = {side: _typed_number(field(side)) for side in BOX_SIDES}
         parts.append({

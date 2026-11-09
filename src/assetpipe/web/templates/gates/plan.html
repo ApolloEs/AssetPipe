@@ -8,38 +8,91 @@
   each part is drawn, meshed and reviewed on its own, in the style of the approved image.</p>
 {{ queue_bar(queue, queue_url, 'gates.plan_gate', []) }}
 
-{% macro row(i, part) %}
-<tr>
-  <td><input type="text" name="part-{{ i }}-name" maxlength="60" value="{{ part.name or '' }}" aria-label="Part {{ i + 1 }} name"></td>
-  <td class="plan-wide"><textarea name="part-{{ i }}-prompt" rows="2" maxlength="500" aria-label="Part {{ i + 1 }} prompt">{{ part.prompt or '' }}</textarea></td>
-  <td><input class="plan-number" type="text" inputmode="decimal" name="part-{{ i }}-size" value="{{ part.size_m if part.size_m is not none else '' }}" aria-label="Part {{ i + 1 }} longest side in metres"></td>
-  <td>
-    <select name="part-{{ i }}-profile" aria-label="Part {{ i + 1 }} profile">
-      <option value=""></option>
-      {% for p in profiles %}<option value="{{ p.name }}" {% if p.name == part.profile %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
-    </select>
-  </td>
-  <td><input class="plan-number" type="text" inputmode="numeric" name="part-{{ i }}-count" value="{{ part.count if part.count is not none else 1 }}" aria-label="Part {{ i + 1 }} count"></td>
-  <td class="plan-pivot">
-    {% for axis in ("x", "y", "z") %}
-    {% set chosen = (part.pivot or floor_pivot)[axis] %}
-    <select name="part-{{ i }}-pivot-{{ axis }}" aria-label="Part {{ i + 1 }} pivot {{ axis }}">
-      {% for value in pivot_values %}<option value="{{ value }}" {% if value == chosen %}selected{% endif %}>{{ axis }} {{ value }}</option>{% endfor %}
-    </select>
-    {% endfor %}
-  </td>
-  <td class="plan-box">
-    {% for side in ("width", "height", "depth") %}
-    <input class="plan-number" type="text" inputmode="decimal" name="part-{{ i }}-{{ side }}" placeholder="{{ side }}"
-           value="{{ part.box_m[side] if part.box_m and part.box_m[side] is not none else '' }}" aria-label="Part {{ i + 1 }} box {{ side }} in metres">
-    {% endfor %}
-  </td>
-  <td><input type="text" name="part-{{ i }}-placements" value="{{ placements_text(part.placements) }}" placeholder="x y z; x y z" aria-label="Part {{ i + 1 }} placements"></td>
-</tr>
+{# Where the origin sits on the part's box, in words: x runs left to right, y bottom to top, z back to front #}
+{% set axis_words = [
+  ("x", "Left to right", {"min": "left side", "mid": "centre", "max": "right side"}),
+  ("y", "Bottom to top", {"min": "bottom", "mid": "middle", "max": "top"}),
+  ("z", "Back to front", {"min": "back", "mid": "middle", "max": "front"}),
+] %}
+
+{% macro part_card(i, part, grid_kit, spare=false) %}
+{% set n = i + 1 %}
+<fieldset class="plan-part">
+  <legend>{% if spare %}New part{% else %}Part {{ n }}{% if part.name %}: {{ part.name }}{% endif %}{% endif %}</legend>
+
+  <div class="plan-row">
+    <label class="field">Name
+      <span class="hint">one or two words, e.g. "thruster"</span>
+      <input type="text" name="part-{{ i }}-name" maxlength="60" value="{{ part.name or '' }}">
+    </label>
+    <label class="field">Profile
+      <span class="hint">the rules its mesh must meet</span>
+      <select name="part-{{ i }}-profile">
+        <option value="">choose…</option>
+        {% for p in profiles %}<option value="{{ p.name }}" {% if p.name == part.profile %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="field">Longest side, in metres
+      <span class="hint">its real size; with a grid box, the box sets it</span>
+      <input class="plan-number" type="text" inputmode="decimal" name="part-{{ i }}-size" value="{{ part.size_m if part.size_m is not none else '' }}">
+    </label>
+    <label class="field">How many
+      <span class="hint">copies of this one part, e.g. 4 wheels; it is made once</span>
+      <input class="plan-number" type="text" inputmode="numeric" name="part-{{ i }}-count" value="{{ part.count if part.count is not none else 1 }}">
+    </label>
+  </div>
+
+  <label class="field">What to draw
+    <span class="hint">this part on its own, as if nothing else existed; say what to leave out, e.g. "the hull, without the thrusters". The kit's style is added for you.</span>
+    <textarea name="part-{{ i }}-prompt" rows="2" maxlength="500">{{ part.prompt or '' }}</textarea>
+  </label>
+
+  <fieldset class="plan-origin">
+    <legend>Origin <span class="hint">the point an engine places and rotates the part by, on its bounding box.
+      Resting on the floor: centre, bottom, middle. A door hinged on its left: left side, middle, middle.</span></legend>
+    <div class="plan-row">
+      {% for axis, label, words in axis_words %}
+      {% set chosen = (part.pivot or floor_pivot)[axis] %}
+      <label class="field">{{ label }}
+        <select name="part-{{ i }}-pivot-{{ axis }}">
+          {% for value in pivot_values %}<option value="{{ value }}" {% if value == chosen %}selected{% endif %}>{{ words[value] }}</option>{% endfor %}
+        </select>
+      </label>
+      {% endfor %}
+    </div>
+  </fieldset>
+
+  <details class="plan-more" {% if grid_kit or part.box_m %}open{% endif %}>
+    <summary>Grid box, for modular kits only</summary>
+    <p class="hint">The exact size the part is fitted to, so pieces line up. Each side must be a whole number of grid squares; a thickness of at most half a square is fine. Leave empty unless the kit has a grid size.</p>
+    <div class="plan-row">
+      {% for side, label in (("width", "Width (left to right)"), ("height", "Height"), ("depth", "Depth (thickness)")) %}
+      <label class="field">{{ label }}, m
+        <input class="plan-number" type="text" inputmode="decimal" name="part-{{ i }}-{{ side }}"
+               value="{{ part.box_m[side] if part.box_m and part.box_m[side] is not none else '' }}">
+      </label>
+      {% endfor %}
+    </div>
+  </details>
+
+  <details class="plan-more" {% if part.placements %}open{% endif %}>
+    <summary>Where it goes in the assembled preview (optional)</summary>
+    <label class="field">Positions
+      <span class="hint">x y z in metres for each copy, separated by ";" (y is up, the whole object's base centre is 0 0 0).
+        A fourth number turns it, in degrees. Example for 2 copies: <code>1 0 0; -1 0 0 180</code>. Empty: the parts are lined up side by side.</span>
+      <input type="text" name="part-{{ i }}-placements" value="{{ placements_text(part.placements) }}">
+    </label>
+  </details>
+
+  {% if not spare %}
+  <label class="plan-remove"><input type="checkbox" name="part-{{ i }}-remove" value="1"> Remove this part</label>
+  {% endif %}
+</fieldset>
 {% endmacro %}
 
 {% for job in jobs %}
 {% set plan = drafts.get(job.id, job.manifest) %}
+{% set grid_kit = plan.grid_m not in (none, "") %}
 {% set spare = [3, max_parts - (plan.parts | length)] | min %}
 <article class="card">
   <header class="card-head">
@@ -49,7 +102,7 @@
       <span class="mono">{{ job.id }}</span>
     </p>
     {% if job.plan_error %}
-    <p class="history"><strong>No draft: start from this row.</strong> The planner could not help: {{ job.plan_error }}</p>
+    <p class="history"><strong>No draft: start from this part.</strong> The planner could not help: {{ job.plan_error }}</p>
     {% elif job.planner_version %}
     <p class="history">Drafted by <span class="mono">{{ job.planner_version }}</span></p>
     {% endif %}
@@ -74,28 +127,31 @@
         <figcaption class="hint">The style anchor</figcaption>
       </figure>
       <div class="plan-kit-fields">
-        <label class="field">Style <span class="hint">one phrase of materials and colours, added to every part's drawing</span>
+        <label class="field">Style
+          <span class="hint">one phrase of materials and colours, added to every part's drawing so the parts match</span>
           <input type="text" name="style" maxlength="200" value="{{ plan.style or '' }}">
         </label>
-        <label class="field">Grid size in metres <span class="hint">only for pieces that snap together, like a modular wall set; empty for anything else</span>
+        <label class="field">Grid size, in metres
+          <span class="hint">only for pieces that snap together, like a modular wall set: the size of one grid square.
+            Every part's box must be a whole number of squares, so pieces line up; 0.5 lets a wall be 3 m wide (6 squares).
+            Leave empty for anything else, like a ship in parts.</span>
           <input class="plan-number" type="text" inputmode="decimal" name="grid_m" value="{{ plan.grid_m if plan.grid_m is not none else '' }}">
         </label>
       </div>
     </div>
 
-    <div class="table-scroll"><table class="plan-table">
-      <thead><tr>
-        <th>Name</th><th>Prompt <span class="hint">this part alone; say what to leave out</span></th>
-        <th>Size (m)</th><th>Profile</th><th>Count</th><th>Pivot</th>
-        <th>Box (m) <span class="hint">grid kits</span></th>
-        <th>Placements <span class="hint">optional; one per count, with an optional turn</span></th>
-      </tr></thead>
-      <tbody>
-        {% for part in plan.parts %}{{ row(loop.index0, part) }}{% endfor %}
-        {% for extra in range(spare) %}{{ row((plan.parts | length) + extra, {}) }}{% endfor %}
-      </tbody>
-    </table></div>
-    <p class="hint">Clear a row's name and prompt to remove it. Up to {{ max_parts }} parts; Save shows more empty rows.</p>
+    <div class="plan-parts">
+      {% for part in plan.parts %}{{ part_card(loop.index0, part, grid_kit) }}{% endfor %}
+      {% if spare %}
+      <details class="plan-add">
+        <summary>Add parts</summary>
+        <div class="plan-parts">
+          {% for extra in range(spare) %}{{ part_card((plan.parts | length) + extra, {}, grid_kit, spare=true) }}{% endfor %}
+        </div>
+        <p class="hint">A new part left empty is ignored. Up to {{ max_parts }} parts; Save shows more.</p>
+      </details>
+      {% endif %}
+    </div>
 
     <label class="field">Reason <span class="hint">required for Plan again and Kill; recorded, not sent to the planner</span>
       <textarea name="reason" rows="2"></textarea>

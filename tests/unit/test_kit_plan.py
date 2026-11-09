@@ -180,6 +180,11 @@ def test_an_empty_row_is_not_a_part() -> None:
     assert [p["name"] for p in raw["parts"]] == ["Hull"]
 
 
+def test_a_part_ticked_remove_is_dropped() -> None:
+    raw = plan_from_form({"style": "s", **row(0), **row(1, name="Fin", remove="1")})
+    assert [p["name"] for p in raw["parts"]] == ["Hull"]
+
+
 def test_rows_keep_their_table_order() -> None:
     raw = plan_from_form({"style": "s", **row(10, name="Ten"), **row(2, name="Two")})
     assert [p["name"] for p in raw["parts"]] == ["Two", "Ten"]
