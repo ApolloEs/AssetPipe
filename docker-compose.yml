@@ -24,7 +24,7 @@ x-app-env: &app-env
   GATE_MODE: ${GATE_MODE:-manual}
   JUDGE_MAX_REGENERATES: ${JUDGE_MAX_REGENERATES:-1}
   # Real generation (decisions 0004, 0007). Empty GPU_URL: only the fixture
-  # provider. With the gpu profile, set GPU_URL=http://gpu-manager:8100 and
+  # provider. For the GPU, set GPU_URL=http://gpu-manager:8100 and
   # GPU_MANAGER_URL=http://gpu-manager:8101 in .env.
   GPU_URL: ${GPU_URL:-}
   GPU_MANAGER_URL: ${GPU_MANAGER_URL:-}
@@ -95,7 +95,8 @@ services:
       migrate:
         condition: service_completed_successfully
 
-  # The rest only with `docker compose --profile gpu up -d` (decision 0007).
+  # The GPU services start with the rest (decision 0007). gpu-manager needs
+  # VAST_API_KEY in .env: without it, it exits and keeps restarting.
   #
   # gpu-manager rents a GPU on vast.ai when work waits for one, holds the SSH
   # tunnel to its inference server (gpu-manager:8100), and releases it when
@@ -103,7 +104,6 @@ services:
   # app only and is not published.
   gpu-manager:
     <<: *app
-    profiles: ["gpu"]
     command: ["python", "-m", "assetpipe.gpuhost"]
     restart: unless-stopped
     # Destroying the instance and seeing it gone takes up to a minute
@@ -135,7 +135,6 @@ services:
   # while the GPU answers ready. The worker above takes everything else.
   gpu-worker:
     <<: *app
-    profiles: ["gpu"]
     command: ["python", "-m", "assetpipe.worker"]
     restart: unless-stopped
     stop_grace_period: 2m

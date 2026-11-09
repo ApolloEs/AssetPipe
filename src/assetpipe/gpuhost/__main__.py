@@ -1,4 +1,4 @@
-"""Run the gpu-manager (the gpu-manager compose service, profile gpu).
+"""Run the gpu-manager (the gpu-manager compose service).
 
     python -m assetpipe.gpuhost
 

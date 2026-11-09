@@ -253,7 +253,7 @@ a while. Nobody has to type a rental command.
    `GPU_URL=http://gpu-manager:8100`, `GPU_MANAGER_URL=http://gpu-manager:8101`
    and `SECRET_KEY`. The SSH key whose public half is on your vast.ai account is
    read from `%USERPROFILE%\.ssh\vast_ed25519`, or `VAST_SSH_KEY`.
-2. `docker compose --profile gpu up -d`. The New job form now offers `trellis2`,
+2. `docker compose up -d` (the GPU services start with the rest). The New job form now offers `trellis2`,
    and the dashboard has a GPU panel.
 3. **Collecting.** Nothing is rented until `GPU_BATCH_START` prompts (default 1)
    wait for the GPU. Then the best offer (expected cost of a session, download
