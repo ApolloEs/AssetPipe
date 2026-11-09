@@ -1,7 +1,6 @@
 # 0015: Image to model, from your own image
 
-Status: built, 7 Nov 2026. The live check (an uploaded photo and a drawing,
-through both gates to the catalog on a rented GPU, about $0.20) is still to run.
+Status: done, 9 Nov 2026. Built 7 Nov; see the live check below.
 
 ## Context
 
@@ -88,3 +87,22 @@ asset's licence is when the picture is someone else's.
   image, base64-encoded in JSON, is about 27 MB.
 - A refused form cannot keep the chosen file (browsers never refill a file
   input), so the error asks for the image again.
+
+## The live check, 9 Nov 2026
+
+- **A phone photo on a busy background reached the catalog.** "cocacola can",
+  1536 x 2048 after cleaning, licence `LicenseRef-Own-Work`, went through both
+  gates with one re-mesh asked for at the asset gate. F1 passed, and the job
+  page shows the image and its licence beside the generator's.
+- **An image with an unknown licence was quarantined.** "wooden chest full of
+  goodies", `NOASSERTION`, was meshed and accepted at the asset gate; validate
+  failed F1 with `source_image_licence` missing, as designed.
+- **The drawing was skipped, by choice.** This step's "Done when" asks for one
+  uploaded image; a drawing was only how the check was first described.
+- **Two of the three rentals died.** An A10 ($0.16) and an RTX 4090 ($0.09) each
+  ended with "the GPU server stopped answering for 2 min"; a second RTX 4090
+  ($0.37) finished the work, $0.63 in all. During the first failure, SSH timed
+  out and vast.ai's name did not resolve from here, which points to this
+  machine's network, but the cause is not established. Both jobs' meshes
+  survived by retrying, each using 2 of its 3 attempts, so a third lost session
+  in a row could fail a job.
