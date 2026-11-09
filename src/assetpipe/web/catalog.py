@@ -1,6 +1,6 @@
 """The catalog: jobs in progress, finished assets, and the provenance page behind every job.
 
-    GET  /catalog          jobs in progress, then every cataloged asset, newest first
+    GET  /catalog          jobs in progress, shipped kits, then every cataloged asset, newest first
     GET  /catalog/active   only the jobs in progress; ?gpu=1 those using or waiting
                            for the GPU, ?ids=… a chosen few (after a release)
     POST /jobs/cancel      cancel the ticked jobs (assetpipe.cancel), optional reason
@@ -26,7 +26,7 @@ from assetpipe.batches import get_batch
 from assetpipe.cancel import ACTIVE, NotCancellable, cancel_job
 from assetpipe.costs.report import asset_costs, job_costs, session_costs
 from assetpipe.gpuhost.sessions import hold_since
-from assetpipe.parts import FACTS
+from assetpipe.parts import FACTS, latest_kit_parts
 from assetpipe.providers import GPU_PROVIDERS
 from assetpipe.queue.tasks import PROVIDER_STAGES
 from assetpipe.web import services
@@ -132,12 +132,34 @@ def catalog() -> str:
                 FROM assets a
                 JOIN part_jobs p ON p.id = a.part_job_id
                 JOIN jobs j ON j.id = p.job_id
+                -- a kit part redone at the kit gate keeps its asset, no longer shipped
+                WHERE p.status = 'CATALOGED'
                 ORDER BY a.created_at DESC
                 """
             )
         ).all()
         costs = asset_costs(conn, [a.part_job_id for a in assets])
-    return render_template("catalog/index.html", assets=assets, jobs=jobs, costs=costs)
+        kits = shipped_kits(conn)
+        kit_money = job_costs(conn, [k.id for k in kits])
+    return render_template("catalog/index.html", assets=assets, jobs=jobs, costs=costs, kits=kits,
+                           kit_money=kit_money)
+
+
+def shipped_kits(conn: Connection) -> list[Any]:
+    """Every kit accepted at the kit gate, newest first, with how many parts it shipped."""
+    return conn.execute(
+        text(
+            """
+            SELECT j.id, j.prompt, j.updated_at, m.manifest, m.assembled_glb_path, m.thumbnail_path,
+                   m.manifest_path, m.layout, m.checks,
+                   (SELECT count(*) FROM part_jobs p
+                    WHERE p.job_id = j.id AND p.kit_part IS NOT NULL AND p.status = 'CATALOGED') AS shipped
+            FROM jobs j JOIN kit_manifests m ON m.job_id = j.id
+            WHERE j.status = 'DONE' AND m.assembled_glb_path IS NOT NULL
+            ORDER BY j.updated_at DESC
+            """
+        )
+    ).all()
 
 
 @bp.get("/jobs/<uuid:job_id>")
@@ -148,9 +170,13 @@ def job(job_id: UUID) -> str:
             abort(404)
         parts = _parts(conn, job_id)
         money = job_costs(conn, [job_id])[job_id]
+        kit = conn.execute(text("SELECT * FROM kit_manifests WHERE job_id = :id"), {"id": job_id}).one_or_none()
         return render_template(
             "catalog/job.html",
             job=job,
+            kit=kit,
+            kit_parts=latest_kit_parts(conn, job_id) if kit else [],
+            left_out=_left_out(conn, job_id) if kit else [],
             cancellable=job.status in ACTIVE,
             decisions=_decisions(conn, job_id),
             judgements=_judgements(conn, job_id),
@@ -178,6 +204,15 @@ def _decisions(conn: Connection, job_id: UUID) -> list[Any]:
         ),
         {"id": job_id},
     ).all()
+
+
+def _left_out(conn: Connection, job_id: UUID) -> list[str]:
+    """The planned parts the kit gate shipped the kit without, by key."""
+    return conn.execute(
+        text("SELECT subject -> 'left_out' FROM gate_decisions WHERE job_id = :id AND gate = 'kit' "
+             "AND decision = 'accept' ORDER BY decided_at DESC LIMIT 1"),
+        {"id": job_id},
+    ).scalar_one_or_none() or []
 
 
 def _judgements(conn: Connection, job_id: UUID) -> list[Any]:

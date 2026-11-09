@@ -3,7 +3,7 @@
 {% block title %}Job{% endblock %}
 
 {% block head %}
-{% if parts | selectattr('glb_path') | list %}
+{% if parts | selectattr('glb_path') | list or (kit and kit.assembled_glb_path) %}
 <script type="module" src="{{ url_for('static', filename='vendor/model-viewer-4.4.0/model-viewer.min.js') }}"></script>
 {% endif %}
 {% if parts | selectattr('lods') | list %}
@@ -84,6 +84,67 @@
   {% endif %}
 </section>
 
+{% if kit %}
+<section class="card" aria-labelledby="kit-h">
+  <h2 id="kit-h">Kit</h2>
+  <p class="meta">
+    <span>style: {{ kit.manifest.style }}</span>
+    {% if kit.manifest.grid_m %}<span>grid {{ kit.manifest.grid_m }} m</span>{% endif %}
+    {% if kit.layout %}<span>{{ "placed as planned" if kit.layout == "placed" else "lined up: the plan has no placements" }}</span>{% endif %}
+    {% if kit.planner_version %}<span>planned by <span class="mono">{{ kit.planner_version }}</span></span>{% endif %}
+  </p>
+  {% if kit.assembled_glb_path %}
+  <div class="review kit-review">
+    <model-viewer src="{{ url_for('files', stored=kit.assembled_glb_path) }}" alt="The kit's parts together"
+                  camera-controls auto-rotate shadow-intensity="1"></model-viewer>
+    <div class="kit-side">
+      <div class="turntable" tabindex="0" style="background-image: url('{{ url_for('files', stored=kit.thumbnail_path) }}')"
+           role="img" aria-label="Turntable of the kit"></div>
+      <p class="downloads">
+        <a href="{{ url_for('files', stored=kit.assembled_glb_path) }}" download="{{ job.prompt | slug }}_kit.glb">kit.glb</a>
+        <a href="{{ url_for('files', stored=kit.manifest_path) }}" download="{{ job.prompt | slug }}_kit.json">kit.json</a>
+      </p>
+    </div>
+  </div>
+  {% elif job.status == 'KIT_REVIEW' %}
+  <p class="muted">Putting the parts together for the <a href="{{ url_for('gates.kit_gate') }}">kit gate</a>.</p>
+  {% endif %}
+  {% if left_out %}<p class="flash flash-error">Shipped without: {{ left_out | join(', ') }}</p>{% endif %}
+  <div class="table-scroll"><table>
+    <thead><tr><th>Part</th><th>Status</th><th>Size</th><th>Profile</th><th>Uses</th><th>Cost</th></tr></thead>
+    <tbody>
+    {% for p in kit_parts %}
+      <tr>
+        <td><a href="#part-{{ p.id }}">{{ p.name }}</a></td>
+        <td>{{ badge(p.status) }}</td>
+        <td>{{ p.declared_size_meters }} m</td>
+        <td>{{ p.profile }}</td>
+        <td>{{ p.kit_part.count or 1 }}</td>
+        <td>{% if p.id in money.assets %}{{ money.assets[p.id].total | usd }}{% else %}<span class="muted">–</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+    <tfoot><tr><th colspan="5">The whole kit, every attempt included</th><th>{{ money.total.total | usd }}{% if not money.total.known %}+{% endif %}</th></tr></tfoot>
+  </table></div>
+  {% if kit.checks %}
+  <div class="table-scroll"><table>
+    <thead><tr><th>Clause</th><th>Severity</th><th>Result</th><th>Measured</th></tr></thead>
+    <tbody>
+    {% for c in kit.checks %}
+      <tr>
+        <td><span class="mono">{{ c.clause }}</span> <span class="muted">{{ c.title }}</span></td>
+        <td>{{ c.severity }}</td>
+        <td>{% if c.passed %}{{ badge('passed') }}{% else %}{{ badge('failed' if c.severity == 'hard' else 'warning') }}{% endif %}</td>
+        <td>{{ detail_list(c.detail) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="hint">Contract v{{ kit.contract_version }}, judged when the kit was put together.</p>
+  {% endif %}
+</section>
+{% endif %}
+
 <section class="card" aria-labelledby="decisions-h">
   <h2 id="decisions-h">Gate decisions</h2>
   {% if decisions %}
@@ -97,6 +158,8 @@
         {% if d.subject.provider_up_axis and d.subject.provider_up_axis != d.subject.up_axis %}<span class="muted">(the generator reported {{ d.subject.provider_up_axis }})</span>{% endif %}</p>{% endif %}
       {% if d.gate == 'asset' and d.subject.front %}<p>Front: the {{ d.subject.front }} view{% if d.subject.front != 'front' %} <span class="muted">(turned to face +Z)</span>{% endif %}</p>{% endif %}
       {% if d.gate == 'concept' and d.decision != 'accept' %}<p class="muted">Prompt then: {{ d.subject.prompt }}</p>{% endif %}
+      {% if d.gate == 'kit' and d.subject.redo %}<p>Redo: {{ d.subject.redo | map(attribute='name') | join(', ') }}</p>{% endif %}
+      {% if d.gate == 'kit' and d.subject.left_out %}<p>Shipped without: {{ d.subject.left_out | join(', ') }}</p>{% endif %}
       {% if d.reason %}<blockquote>{{ d.reason }}</blockquote>{% endif %}
     </li>
     {% endfor %}

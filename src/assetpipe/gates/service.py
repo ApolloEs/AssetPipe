@@ -31,7 +31,7 @@ from assetpipe import parts
 from assetpipe.contract.profile import FRONTS, ProfileError, list_profiles, load_profile
 from assetpipe.generation import TRELLIS_PIPELINE_TYPES
 from assetpipe.kits.plan import MAX_PART_PROMPT, KitPlan, parse_plan
-from assetpipe.parts import settle_job
+from assetpipe.parts import forget_assembly, latest_kit_parts, settle_job, start_assembly
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, enqueue
 from assetpipe.uploads import upload_candidate
@@ -44,6 +44,8 @@ ASSET_DECISIONS = ("accept", "regenerate", "back", "reject")
 PLAN_DECISIONS = ("accept", "regenerate", "kill")
 # A kit part's concept gate: reject drops the part alone, never the kit
 PART_CONCEPT_DECISIONS = ("accept", "regenerate", "edit", "reject")
+# The kit gate: ship, redo some parts (recorded as a regenerate), or stop the kit
+KIT_DECISIONS = ("accept", "regenerate", "kill")
 # Far from any seed of the job's own rounds (1000 apart per regenerate): decision 0016
 PART_SEED_STRIDE = 1_000_000
 MAX_PROMPT = 2000
@@ -126,6 +128,20 @@ class PlanDecision:
     decision: str  # one of PLAN_DECISIONS
     reason: str | None = None  # required except on accept
     plan: Any = None  # accept: the table as edited
+
+
+@dataclass(frozen=True)
+class RedoPart:
+    part_id: UUID
+    prompt: str = ""  # empty keeps the part's prompt
+
+
+@dataclass(frozen=True)
+class KitDecision:
+    decision: str  # one of KIT_DECISIONS
+    reason: str | None = None  # required except on accept
+    redo: tuple[RedoPart, ...] = ()  # regenerate: the parts to make again
+    leave_out: bool = False  # accept: ship without the planned parts that have no asset (K5)
 
 
 @dataclass(frozen=True)
@@ -563,6 +579,125 @@ class Gates:
             {"path": candidate, "id": part_id},
         )
         enqueue(conn, NewTask("views", part.job_id, part_id))
+
+    # --- kit gate -----------------------------------------------------------------
+
+    def _lock_kit_job(self, conn: Connection, job_id: UUID) -> Row:
+        # Lock order everywhere: parts, then the job
+        conn.execute(text("SELECT id FROM part_jobs WHERE job_id = :id ORDER BY id FOR UPDATE"), {"id": job_id})
+        job = conn.execute(
+            text(
+                """
+                SELECT j.status, j.seed, m.manifest, m.assembled_glb_path, m.layout, m.checks, m.contract_version
+                FROM jobs j JOIN kit_manifests m ON m.job_id = j.id WHERE j.id = :id FOR UPDATE OF j
+                """
+            ),
+            {"id": job_id},
+        ).one_or_none()
+        if job is None:
+            raise NotFound(f"no kit {job_id}")
+        if job.status != "KIT_REVIEW":
+            raise Refused("this kit was already decided")
+        return job
+
+    def decide_kit(self, conn: Connection, job_id: UUID, d: KitDecision, *, decided_by: str = USER) -> UUID:
+        """Ship the kit, redo some of its parts, or stop it. A person decides here, always.
+
+        Shipping needs the parts seen together (kit.glb), and every planned
+        part shipped (K5), unless the decider leaves the missing ones out:
+        that is recorded with the decision. A redo adds a new row for each
+        part and marks a cataloged one rejected, so nothing is deleted and
+        the kit returns here once the new parts have stopped.
+        """
+        if d.decision not in KIT_DECISIONS:
+            raise Refused("unknown decision")
+        reason = _clean_reason(d.decision, d.reason)
+        job = self._lock_kit_job(conn, job_id)
+        latest = latest_kit_parts(conn, job_id)
+        subject: dict[str, Any] = {"kit": {
+            "glb": job.assembled_glb_path, "layout": job.layout, "checks": job.checks,
+            "contract_version": job.contract_version,
+            "parts": [{"part_id": str(p.id), "key": p.key, "name": p.name, "status": p.status} for p in latest],
+        }}
+        record = dict(job_id=job_id, gate="kit", decided_by=decided_by, reason=reason)
+
+        if d.decision == "accept":
+            if job.assembled_glb_path is None:
+                raise Refused("the kit is still being put together: accept once kit.glb is shown")
+            shipped = {p.key for p in latest if p.status == "CATALOGED"}
+            missing = [part for part in job.manifest["parts"] if part["key"] not in shipped]
+            if missing and not d.leave_out:
+                names = ", ".join(part["name"] for part in missing)
+                raise Refused(f"not shipped: {names}. Redo them, or tick “ship without them”")
+            subject["left_out"] = [part["key"] for part in missing]
+            decision_id = _record(conn, **record, decision="accept", subject=subject)
+            conn.execute(text("UPDATE jobs SET status = 'DONE' WHERE id = :id"), {"id": job_id})
+        elif d.decision == "regenerate":
+            subject["redo"] = self._redo_parts(conn, job_id, job.seed, latest, d.redo)
+            decision_id = _record(conn, **record, decision="regenerate", subject=subject)
+            conn.execute(text("UPDATE jobs SET status = 'IN_PROGRESS' WHERE id = :id"), {"id": job_id})
+            forget_assembly(conn, job_id)
+        else:
+            decision_id = _record(conn, **record, decision="kill", subject=subject)
+            conn.execute(text("UPDATE jobs SET status = 'KILLED' WHERE id = :id"), {"id": job_id})
+            conn.execute(
+                text("UPDATE tasks SET status = 'cancelled', finished_at = clock_timestamp(), lease_owner = NULL, "
+                     "lease_expires_at = NULL, last_error = 'the kit was stopped at the kit gate' "
+                     "WHERE job_id = :id AND status IN ('queued', 'leased')"),
+                {"id": job_id},
+            )
+        return decision_id
+
+    def _redo_parts(
+        self, conn: Connection, job_id: UUID, job_seed: int, latest: list[Row], redo: tuple[RedoPart, ...],
+    ) -> list[dict[str, Any]]:
+        """A new row for each part to redo, drawn again from its own concept gate."""
+        if not redo:
+            raise Refused("tick the parts to redo")
+        by_id = {p.id: p for p in latest}
+        if len({r.part_id for r in redo}) != len(redo) or any(r.part_id not in by_id for r in redo):
+            raise Refused("choose parts of this kit to redo")
+        ordinal = conn.execute(text("SELECT max(ordinal) + 1 FROM part_jobs WHERE job_id = :id"),
+                               {"id": job_id}).scalar_one()
+        done = []
+        for i, r in enumerate(redo):
+            old = by_id[r.part_id]
+            prompt = r.prompt.strip() or old.prompt
+            if len(prompt) > MAX_PART_PROMPT:
+                raise Refused(f"a part's prompt must be at most {MAX_PART_PROMPT} characters")
+            # The asset stays in storage and on the job's page, no longer the kit's
+            conn.execute(text("UPDATE part_jobs SET status = 'REJECTED' WHERE id = :id AND status = 'CATALOGED'"),
+                         {"id": old.id})
+            new_id = conn.execute(
+                text(
+                    """
+                    INSERT INTO part_jobs (job_id, name, ordinal, prompt, declared_size_meters, profile, seed, kit_part)
+                    SELECT job_id, name, :ordinal, :prompt, declared_size_meters, profile, :seed, kit_part
+                    FROM part_jobs WHERE id = :old
+                    RETURNING id
+                    """
+                ),
+                # Past every index the plan used: never the seed of another part, nor the anchor's
+                {"ordinal": ordinal + i, "prompt": prompt, "seed": part_seed(job_seed, ordinal + i), "old": old.id},
+            ).scalar_one()
+            enqueue(conn, NewTask("concept", job_id, new_id))
+            done.append({"part_id": str(old.id), "key": old.key, "name": old.name, "was": old.status,
+                         "prompt": prompt, "new_part_id": str(new_id)})
+        return done
+
+    def assemble_again(self, conn: Connection, job_id: UUID) -> None:
+        """After the assembly failed for good: one more try, from the parts as they are."""
+        job = self._lock_kit_job(conn, job_id)
+        if job.assembled_glb_path is not None:
+            raise Refused("the kit is already put together")
+        running = conn.execute(
+            text("SELECT EXISTS (SELECT 1 FROM tasks WHERE job_id = :id AND stage = 'kit_assemble' "
+                 "AND status IN ('queued', 'leased'))"),
+            {"id": job_id},
+        ).scalar_one()
+        if running:
+            raise Refused("the kit is being put together now")
+        start_assembly(conn, job_id)
 
     # --- asset gate ---------------------------------------------------------------
 

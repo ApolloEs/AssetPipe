@@ -26,7 +26,9 @@ from assetpipe.contract.report import HARD, WARNING, ClauseResult
 # 6: F1 requires a known licence for an asset made from your own image (decision 0015).
 # 7: K1 (fits its grid box), K2 (stretch to fit) and K3 (origin at the planned
 #    pivot, instead of A1 and A1g) for a kit's parts (step 10).
-CONTRACT_VERSION = "7"
+# 8: K4 (matching texel density, a warning) and K5 (every planned part
+#    shipped) for a kit as a whole, at the kit gate (step 10).
+CONTRACT_VERSION = "8"
 
 # A level of the chain is not placed: it keeps LOD0's origin and scale, which
 # these judge on LOD0. D4 checks instead that each level stays where LOD0 is.

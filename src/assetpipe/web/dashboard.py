@@ -43,7 +43,7 @@ bp = Blueprint("dashboard", __name__)
 
 JOB_STATUSES = ("QUEUED", "CONCEPT_REVIEW", "PLANNING", "PLAN_REVIEW", "IN_PROGRESS", "KIT_REVIEW",
                 "DONE", "KILLED", "FAILED")
-STAGES = ("concept", "views", "mesh", "normalize", "validate", "optimize", "catalog")
+STAGES = ("concept", "views", "kit_plan", "mesh", "normalize", "validate", "optimize", "catalog", "kit_assemble")
 RECENT_JOBS = 50
 RECENT_DEAD = 20
 RECENT_SESSIONS = 15

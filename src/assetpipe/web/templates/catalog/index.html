@@ -13,6 +13,36 @@
 </section>
 {% endif %}
 
+{% if kits %}
+<h2>Kits</h2>
+<ul class="catalog">
+  {% for k in kits %}
+  <li class="asset-card">
+    <a class="turntable" href="{{ url_for('catalog.job', job_id=k.id) }}"
+       style="background-image: url('{{ url_for('files', stored=k.thumbnail_path) }}')">
+      <span class="visually-hidden">{{ k.prompt }}: details</span>
+    </a>
+    <div class="asset-body">
+      <h2><a href="{{ url_for('catalog.job', job_id=k.id) }}">{{ k.prompt | truncate(70) }}</a> <span class="badge">kit</span></h2>
+      <p class="meta">
+        <span>{{ k.shipped }} of {{ k.manifest.parts | length }} parts</span>
+        {% if k.manifest.grid_m %}<span>grid {{ k.manifest.grid_m }} m</span>{% endif %}
+        {% set c = kit_money[k.id].total %}<span>{{ c.total | usd }}{% if not c.known %}+{% endif %}</span>
+        {% set k4 = (k.checks or []) | selectattr('clause', 'equalto', 'K4') | first %}
+        {% if k4 and not k4.passed %}<span class="badge badge-attention" title="Texel density differs between parts">warning: K4</span>{% endif %}
+      </p>
+      <p class="downloads">
+        <a href="{{ url_for('files', stored=k.assembled_glb_path) }}" download="{{ k.prompt | slug }}_kit.glb">kit.glb</a>
+        <a href="{{ url_for('files', stored=k.manifest_path) }}" download="{{ k.prompt | slug }}_kit.json">kit.json</a>
+        <span class="muted">each part below, and on the kit's page</span>
+      </p>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+<h2>Assets</h2>
+{% endif %}
+
 <p class="lead">Every asset that passed the contract. Hover a turntable to spin it.</p>
 
 {% if assets %}
@@ -24,7 +54,8 @@
       <span class="visually-hidden">{{ a.prompt }}: details</span>
     </a>
     <div class="asset-body">
-      <h2><a href="{{ url_for('catalog.job', job_id=a.job_id) }}">{{ a.prompt | truncate(70) }}</a></h2>
+      <h2><a href="{{ url_for('catalog.job', job_id=a.job_id) }}">{% if a.in_kit %}{{ a.name }}: {% endif %}{{ a.prompt | truncate(70) }}</a>
+        {% if a.in_kit %}<span class="badge">kit part</span>{% endif %}</h2>
       <p class="meta">
         <span>{{ a.profile }}</span>
         <span>{{ a.declared_size_meters }} m</span>

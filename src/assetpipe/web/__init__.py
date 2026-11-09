@@ -85,11 +85,13 @@ def create_app(
                     SELECT (SELECT count(*) FROM jobs WHERE status = 'CONCEPT_REVIEW') AS concept,
                            (SELECT count(*) FROM jobs WHERE status = 'PLAN_REVIEW') AS plan,
                            (SELECT count(*) FROM part_jobs WHERE status = 'CONCEPT_REVIEW') AS parts,
-                           (SELECT count(*) FROM part_jobs WHERE status = 'ASSET_REVIEW') AS asset
+                           (SELECT count(*) FROM part_jobs WHERE status = 'ASSET_REVIEW') AS asset,
+                           (SELECT count(*) FROM jobs WHERE status = 'KIT_REVIEW') AS kit
                     """
                 )
             ).one()
-        return {"waiting": {"concept": row.concept, "plan": row.plan, "parts": row.parts, "asset": row.asset}}
+        return {"waiting": {"concept": row.concept, "plan": row.plan, "parts": row.parts, "asset": row.asset,
+                            "kit": row.kit}}
 
     @app.get("/")
     def index():

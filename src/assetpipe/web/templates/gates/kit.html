@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% from "_macros.html" import badge, detail_list %}
+{% from "gates/_queue.html" import queue_bar, back_fields %}
+{% block title %}Kit gate{% endblock %}
+
+{% block head %}
+<script type="module" src="{{ url_for('static', filename='vendor/model-viewer-4.4.0/model-viewer.min.js') }}"></script>
+{% if kits | rejectattr('assembled_glb_path') | list %}
+<meta http-equiv="refresh" content="15">
+{% endif %}
+{% endblock %}
+
+{% block content %}
+<h1>Kit gate</h1>
+<p class="lead">Every part of a kit, together. Does the set hang together? Ship it, redo the parts that don't fit, or stop it.</p>
+{{ queue_bar(queue, queue_url, 'gates.kit_gate', [('a', 'ship the kit')]) }}
+
+{% for kit in kits %}
+{% set kit_parts = parts[kit.id] %}
+{% set shipped = kit_parts | selectattr('status', 'equalto', 'CATALOGED') | list %}
+{% set missing = kit_parts | rejectattr('status', 'equalto', 'CATALOGED') | list %}
+{% set task = tasks[kit.id] %}
+{% set m = money[kit.id].total %}
+<article class="card">
+  <header class="card-head">
+    <h2>{{ kit.prompt }}</h2>
+    <p class="meta">
+      <span><strong>{{ shipped | length }}</strong> of {{ kit_parts | length }} parts shipped</span>
+      {% if kit.manifest.grid_m %}<span>grid {{ kit.manifest.grid_m }} m</span>{% endif %}
+      {% if kit.layout %}<span>{{ "placed as planned" if kit.layout == "placed" else "lined up: the plan has no placements" }}</span>{% endif %}
+      <span>cost so far {{ m.total | usd }}{% if not m.known %}+{% endif %}</span>
+      <a href="{{ url_for('catalog.job', job_id=kit.id) }}">job page</a>
+    </p>
+    <p class="hint">Style: {{ kit.manifest.style }}</p>
+  </header>
+
+  <div class="review kit-review">
+    {% if kit.assembled_glb_path %}
+    <model-viewer src="{{ url_for('files', stored=kit.assembled_glb_path) }}" alt="The kit's parts together"
+                  camera-controls auto-rotate shadow-intensity="1"></model-viewer>
+    {% elif task and task.status == 'dead' %}
+    <div class="kit-waiting">
+      <p class="flash flash-error">Putting the parts together failed: <span class="mono">{{ (task.last_error or '') | truncate(300) }}</span></p>
+      <form method="post" action="{{ url_for('gates.assemble_kit', job_id=kit.id) }}">
+        {{ back_fields(queue, queue_url, kit.id) }}
+        <button>Try again</button>
+      </form>
+    </div>
+    {% else %}
+    <div class="kit-waiting"><p>Putting the parts together… <span class="hint">Blender places each part and renders a turntable; this page refreshes.</span></p></div>
+    {% endif %}
+    <div class="kit-side">
+      {% if kit.thumbnail_path %}
+      <div class="turntable" tabindex="0" style="background-image: url('{{ url_for('files', stored=kit.thumbnail_path) }}')"
+           role="img" aria-label="Turntable of the kit"></div>
+      {% endif %}
+      <figure class="concept">
+        <img src="{{ url_for('files', stored=kit.selected_concept_path) }}" alt="The kit's style anchor">
+        <figcaption>The anchor every part was drawn from</figcaption>
+      </figure>
+    </div>
+  </div>
+
+  {% if kit.checks %}
+  <div class="table-scroll"><table>
+    <thead><tr><th>Clause</th><th>Severity</th><th>Result</th><th>Measured</th></tr></thead>
+    <tbody>
+    {% for c in kit.checks %}
+      <tr>
+        <td><span class="mono">{{ c.clause }}</span> <span class="muted">{{ c.title }}</span></td>
+        <td>{{ c.severity }}</td>
+        <td>{% if c.passed %}{{ badge('passed') }}{% else %}{{ badge('failed' if c.severity == 'hard' else 'warning') }}{% endif %}</td>
+        <td>{{ detail_list(c.detail) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p class="hint">Contract v{{ kit.contract_version }}. K4 compares how sharp each part's texture is for its size; K5 asks that every planned part shipped.</p>
+  {% endif %}
+
+  <form method="post" action="{{ url_for('gates.decide_kit', job_id=kit.id) }}" data-review>
+    {{ back_fields(queue, queue_url, kit.id) }}
+    <fieldset class="kit-parts">
+      <legend>Parts <span class="hint">tick a part to make it again: it gets a new row and goes back to the part gate; a shipped one is marked rejected, its files kept</span></legend>
+      {% for p in kit_parts %}
+      <div class="kit-part">
+        {% if p.thumbnail_path %}
+        <div class="turntable" tabindex="0" style="background-image: url('{{ url_for('files', stored=p.thumbnail_path) }}')"
+             role="img" aria-label="Turntable of {{ p.name }}"></div>
+        {% else %}
+        <div class="turntable kit-part-empty" aria-hidden="true"></div>
+        {% endif %}
+        <div class="kit-part-body">
+          <p><strong>{{ p.name }}</strong> {{ badge(p.status) }}
+            {% if p.status != 'CATALOGED' %}<span class="badge badge-attention">not shipped</span>{% endif %}</p>
+          <p class="meta">
+            <span>{{ p.declared_size_meters }} m</span>
+            <span>{{ p.profile }}</span>
+            {% if p.kit_part.count and p.kit_part.count > 1 %}<span>used {{ p.kit_part.count }} times</span>{% endif %}
+            {% if p.tris_after %}<span>{{ p.tris_after | thousands }} triangles</span>{% endif %}
+            {% if p.id in money[kit.id].assets %}<span>{{ money[kit.id].assets[p.id].total | usd }}</span>{% endif %}
+          </p>
+          <label class="kit-redo"><input type="checkbox" name="redo" value="{{ p.id }}"> Redo this part</label>
+          <label class="field">Prompt for the redo <span class="hint">empty or unchanged keeps it</span>
+            <input type="text" name="prompt-{{ p.id }}" maxlength="500" value="{{ p.prompt }}">
+          </label>
+        </div>
+      </div>
+      {% endfor %}
+    </fieldset>
+
+    {% if missing %}
+    <label class="kit-redo"><input type="checkbox" name="leave_out" value="1">
+      Ship without them: {{ missing | map(attribute='name') | join(', ') }}
+      <span class="hint">recorded with the decision; kit.json lists them as missing</span></label>
+    {% endif %}
+    <label class="field">Reason <span class="hint">required to redo or stop; recorded</span>
+      <textarea name="reason" rows="2"></textarea>
+    </label>
+    <div class="actions">
+      <button name="decision" value="accept" class="primary" {% if not kit.assembled_glb_path %}disabled title="wait for the parts to be put together"{% endif %}>Ship the kit</button>
+      <button name="decision" value="regenerate">Redo ticked parts</button>
+      <button name="decision" value="kill" class="danger" onclick="return confirm('Stop this kit? Its shipped parts stay in the catalog on their own.')">Stop the kit</button>
+    </div>
+  </form>
+</article>
+{% else %}
+<p class="empty">No kits are waiting to be seen together{% if queue.batch %} in this batch{% endif %}.</p>
+{% endfor %}
+{% endblock %}

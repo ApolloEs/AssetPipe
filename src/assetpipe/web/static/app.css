@@ -243,3 +243,19 @@ a.tile[aria-disabled="true"] { pointer-events: none; opacity: .6; }
 .plan-add > summary { cursor: pointer; font-weight: 600; }
 .plan-add[open] > summary { margin-bottom: 10px; }
 .plan-warnings { margin: 8px 0; padding: 8px 8px 8px 28px; border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); }
+
+/* The kit gate and a kit's page: the parts together, then each part */
+.kit-review { grid-template-columns: 1fr 220px; }
+.kit-side { display: grid; gap: 12px; }
+.kit-side .turntable { border-radius: 6px; }
+.kit-waiting { min-height: 200px; display: grid; place-items: center; padding: 16px; background: var(--bg); border-radius: 6px; text-align: center; }
+.kit-parts { border: 0; padding: 0; margin: 12px 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.kit-parts > legend { font-weight: 700; margin-bottom: 8px; }
+.kit-part { display: grid; grid-template-columns: 96px 1fr; gap: 12px; align-items: start; border: 1px solid var(--line); border-radius: 8px; padding: 10px; min-width: 0; }
+.kit-part .turntable { border-radius: 6px; }
+.kit-part-empty { background: repeating-linear-gradient(45deg, var(--bg), var(--bg) 6px, var(--line) 6px, var(--line) 7px); }
+.kit-part-body { display: grid; gap: 6px; min-width: 0; }
+.kit-part-body p { margin: 0; }
+.kit-part-body input[type="text"] { width: 100%; box-sizing: border-box; }
+.kit-redo { display: inline-flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+@media (max-width: 640px) { .kit-review { grid-template-columns: 1fr; } .kit-parts { grid-template-columns: 1fr; } }

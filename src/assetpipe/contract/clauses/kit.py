@@ -3,13 +3,17 @@
 A kit part is placed by its plan, not its profile: K3 replaces A1 and A1g for
 it. A grid kit's part must also fill its box (K1), and say how far normalize
 stretched it to get there (K2): a mesh that needed more looks visibly wrong
-(decision 0016). The clauses that judge the kit as a whole, matching texel
-density and every planned part shipped, need every part: the kit gate runs them.
+(decision 0016). The clauses that judge the kit as a whole, K4 (matching texel
+density) and K5 (every planned part shipped), need every part: they run when
+the kit is assembled (stages/kit_assemble.py), and the kit gate shows them.
 
 Pure like every clause: None when the plan asked nothing of this kind.
 """
 
 from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from statistics import median
 
 import numpy as np
 
@@ -77,3 +81,40 @@ def k3_planned_pivot(asset: LoadedAsset, profile: Profile, expect) -> ClauseResu
 
 
 CLAUSES = (k1_box_fit, k2_stretch, k3_planned_pivot)
+
+
+# --- the kit as a whole: run when it is assembled, shown at the kit gate --------------
+
+# A part's texel density may be this many times off the kit's median, either way
+DENSITY_SPREAD = 1.5
+
+
+def texel_density(texture_px: int, longest_m: float) -> float:
+    """Pixels per metre of a part's longest side: its largest texture over its size."""
+    return texture_px / longest_m if longest_m > 0 else 0.0
+
+
+def k4_texel_density(densities: Mapping[str, float]) -> ClauseResult:
+    """Every part about as sharp as the others, measured from what shipped.
+
+    Normalize sizes each part's texture for one kit density (kits/density.py),
+    but a profile's limits can pull a part off it: a tiny bolt stays at the
+    LOD floor, a vast hull at the profile's maximum. A warning: it shows, and decides nothing.
+    """
+    values = [d for d in densities.values() if d > 0]
+    centre = median(values) if values else 0.0
+    ratios = {key: (d / centre if centre and d > 0 else 0.0) for key, d in densities.items()}
+    off = sorted(key for key, r in ratios.items() if r == 0.0 or max(r, 1 / r) > DENSITY_SPREAD)
+    return ClauseResult(
+        "K4", f"texel density within {DENSITY_SPREAD:g}x of the kit's median", WARNING, not off,
+        {"median_px_per_m": round(centre, 1), "px_per_m": {k: round(d, 1) for k, d in densities.items()},
+         "ratio": {k: round(r, 3) for k, r in ratios.items()}, "off": off, "spread": DENSITY_SPREAD},
+    )
+
+
+def k5_all_shipped(planned: Sequence[str], shipped: Collection[str]) -> ClauseResult:
+    """Every part of the plan has an asset. Hard: the kit gate ships a kit with a
+    part missing only when a person leaves it out, and that is recorded."""
+    missing = [key for key in planned if key not in shipped]
+    return ClauseResult("K5", "every planned part shipped", HARD, not missing,
+                        {"planned": list(planned), "missing": missing})

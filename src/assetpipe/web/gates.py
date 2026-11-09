@@ -1,4 +1,4 @@
-"""The gates in the browser: concept review, the kit plan and asset review.
+"""The gates in the browser: concept review, the kit plan, a kit part's image, asset review and the whole kit.
 
 Only the forms live here. What a decision checks, records and applies is the
 gates service (assetpipe.gates.service), which the judge calls too, so a
@@ -38,9 +38,11 @@ from assetpipe.gates.service import (
     AssetDecision,
     ConceptDecision,
     Gates,
+    KitDecision,
     NotFound,
     PlanDecision,
     PlanInvalid,
+    RedoPart,
     Refused,
     images_of_round,
     preselected,
@@ -55,7 +57,9 @@ from assetpipe.kits.plan import (
     plan_from_form,
     plan_warnings,
 )
+from assetpipe.costs.report import job_costs
 from assetpipe.parts import FACTS as PART_FACTS
+from assetpipe.parts import LATEST_KIT_PARTS
 from assetpipe.parts import ROUND as PART_ROUND
 from assetpipe.web import services
 
@@ -377,6 +381,95 @@ def decide_asset(part_id: UUID) -> Response:
         return _back("gates.asset_gate", "here")  # still waiting: stay on it
     flash(f"{decision.decision}: recorded", "ok")
     return _back("gates.asset_gate")
+
+
+# --- kit gate ---------------------------------------------------------------------
+
+
+def kit_parts(conn: Connection, job_id: UUID) -> list[Row]:
+    """The newest row of each of the kit's parts, with its asset if it has one."""
+    return conn.execute(
+        text(
+            f"""
+            SELECT l.*, a.glb_path, a.thumbnail_path, a.tris_after
+            FROM ({LATEST_KIT_PARTS}) l LEFT JOIN assets a ON a.part_job_id = l.id
+            ORDER BY l.plan_order
+            """
+        ),
+        {"id": job_id},
+    ).all()
+
+
+def assembly_task(conn: Connection, job_id: UUID) -> Row | None:
+    """The kit's latest assembly: running, done, or dead (and why)."""
+    return conn.execute(
+        text("SELECT status, last_error, created_at FROM tasks WHERE job_id = :id AND stage = 'kit_assemble' "
+             "ORDER BY created_at DESC LIMIT 1"),
+        {"id": job_id},
+    ).one_or_none()
+
+
+@bp.get("/kit")
+def kit_gate() -> str:
+    """Each kit whose parts have all stopped: seen together, shipped, redone in part, or stopped."""
+    with services().engine.connect() as conn:
+        kits = conn.execute(
+            text(
+                """
+                SELECT j.id, j.prompt, j.selected_concept_path, j.updated_at,
+                       m.manifest, m.assembled_glb_path, m.thumbnail_path, m.manifest_path, m.layout, m.checks,
+                       m.contract_version
+                FROM jobs j JOIN kit_manifests m ON m.job_id = j.id
+                WHERE j.status = 'KIT_REVIEW' AND (CAST(:batch AS uuid) IS NULL OR j.batch_id = :batch)
+                ORDER BY j.updated_at, j.id
+                """
+            ),
+            {"batch": _uuid_arg("batch")},
+        ).all()
+        queue, kits = _queue(conn, kits)
+        parts = {kit.id: kit_parts(conn, kit.id) for kit in kits}
+        tasks = {kit.id: assembly_task(conn, kit.id) for kit in kits}
+        money = job_costs(conn, [kit.id for kit in kits]) if kits else {}
+    return render_template(
+        "gates/kit.html", kits=kits, parts=parts, tasks=tasks, money=money,
+        queue=queue, queue_url=lambda at=None: queue_url("gates.kit_gate", queue, at),
+    )
+
+
+@bp.post("/kit/<uuid:job_id>")
+def decide_kit(job_id: UUID) -> Response:
+    form = request.form
+    try:
+        redo = tuple(RedoPart(UUID(value), form.get(f"prompt-{value}", "")) for value in form.getlist("redo"))
+    except ValueError:
+        abort(400)
+    decision = KitDecision(decision=form.get("decision", ""), reason=form.get("reason"), redo=redo,
+                           leave_out=bool(form.get("leave_out")))
+    try:
+        with services().engine.begin() as conn:
+            gates().decide_kit(conn, job_id, decision)
+    except NotFound:
+        abort(404)
+    except Refused as exc:
+        flash(str(exc), "error")
+        return _back("gates.kit_gate", "here")
+    flash({"accept": "kit shipped", "regenerate": f"redoing {len(redo)} part(s): they return to the part gate",
+           "kill": "kit stopped"}[decision.decision], "ok")
+    return _back("gates.kit_gate")
+
+
+@bp.post("/kit/<uuid:job_id>/assemble")
+def assemble_kit(job_id: UUID) -> Response:
+    try:
+        with services().engine.begin() as conn:
+            gates().assemble_again(conn, job_id)
+    except NotFound:
+        abort(404)
+    except Refused as exc:
+        flash(str(exc), "error")
+    else:
+        flash("putting the parts together again", "ok")
+    return _back("gates.kit_gate", "here")
 
 
 # --- a kit part's concept gate ----------------------------------------------------

@@ -33,6 +33,7 @@ def build_stages(
     from assetpipe.stages.catalog import make_catalog_stage
     from assetpipe.stages.classify import make_classify_stage
     from assetpipe.stages.concept import make_concept_stage
+    from assetpipe.stages.kit_assemble import kit_assemble
     from assetpipe.stages.kit_plan import make_kit_plan_stage
     from assetpipe.stages.mesh import make_mesh_stage
     from assetpipe.stages.normalize import normalize
@@ -53,4 +54,5 @@ def build_stages(
         "validate": make_validate_stage(providers),  # only for the output licence
         "optimize": optimize,
         "catalog": make_catalog_stage(providers),  # only for the output licence
+        "kit_assemble": kit_assemble,  # a kit's parts together, for the kit gate
     }
