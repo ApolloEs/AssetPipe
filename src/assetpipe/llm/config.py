@@ -7,8 +7,8 @@ Read by the classifier, the judges and the cost records. Two parts:
   OpenAI, OpenRouter, a local Ollama, vLLM or LM Studio), its id, an optional
   base_url and api_key_env, how it should think, and its price. A model with
   no price is recorded as unpriced, never guessed.
-- roles: classifier, concept_judge and asset_judge, each naming a model key
-  and a prompt file under prompts/. A judge role also carries auto_threshold
+- roles: classifier, concept_judge, asset_judge and kit_planner, each naming a
+  model key and a prompt file under prompts/. A judge role also carries auto_threshold
   and auto: auto mode is offered only once you set auto: true, after reading
   the eval and the dashboard.
 
@@ -31,7 +31,7 @@ from assetpipe.config import PROJECT_ROOT
 
 MODELS_FILE = PROJECT_ROOT / "models.yaml"
 BACKENDS = ("anthropic", "openai_compatible")
-ROLES = ("classifier", "concept_judge", "asset_judge")
+ROLES = ("classifier", "concept_judge", "asset_judge", "kit_planner")
 JUDGE_ROLES = ("concept_judge", "asset_judge")
 # How a Claude model is asked to think. Models differ: Haiku 5.5 accepts
 # "disabled" at low effort, Sonnet 5.5 refuses it and takes "between_tools",

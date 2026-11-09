@@ -1,4 +1,4 @@
-"""The two gates in the browser: concept review and asset review.
+"""The gates in the browser: concept review, the kit plan and asset review.
 
 Only the forms live here. What a decision checks, records and applies is the
 gates service (assetpipe.gates.service), which the judge calls too, so a
@@ -38,11 +38,22 @@ from assetpipe.gates.service import (
     ConceptDecision,
     Gates,
     NotFound,
+    PlanDecision,
+    PlanInvalid,
     Refused,
     images_of_round,
     preselected,
 )
 from assetpipe.judge.stage import concept_round_key
+from assetpipe.kits.plan import (
+    FLOOR_PIVOT,
+    MAX_PARTS,
+    PIVOT_VALUES,
+    parse_plan,
+    placements_to_text,
+    plan_from_form,
+    plan_warnings,
+)
 from assetpipe.web import services
 
 bp = Blueprint("gates", __name__, url_prefix="/gates")
@@ -242,6 +253,69 @@ def decide_concept(job_id: UUID) -> Response:
         return _back("gates.concept_gate", "here")  # still waiting: stay on it
     flash(note or f"{decision.decision}: recorded", "ok")
     return _back("gates.concept_gate")
+
+
+# --- plan gate --------------------------------------------------------------------
+
+
+def _plan_warnings(manifest: Any, profile_names: Sequence[str]) -> list[str]:
+    plan, _ = parse_plan(manifest, profile_names)
+    return plan_warnings(plan) if plan else []
+
+
+def _plan_page(drafts: dict[UUID, Any] | None = None, problems: dict[UUID, list[str]] | None = None) -> str:
+    """The gate. drafts and problems: a table that was refused, shown again as typed."""
+    svc = services()
+    profiles = list_profiles(svc.settings.profiles_dir)
+    names = [p.name for p in profiles]
+    with svc.engine.connect() as conn:
+        jobs = conn.execute(
+            text(
+                """
+                SELECT j.id, j.prompt, j.declared_size_meters, j.selected_concept_path, j.created_at,
+                       m.manifest, m.planner_version, m.plan_error
+                FROM jobs j JOIN kit_manifests m ON m.job_id = j.id
+                WHERE j.status = 'PLAN_REVIEW' AND (CAST(:batch AS uuid) IS NULL OR j.batch_id = :batch)
+                ORDER BY j.created_at, j.id
+                """
+            ),
+            {"batch": _uuid_arg("batch")},
+        ).all()
+        queue, jobs = _queue(conn, jobs)
+    return render_template(
+        "gates/plan.html",
+        jobs=jobs, drafts=drafts or {}, problems=problems or {}, profiles=profiles,
+        warnings={job.id: _plan_warnings((drafts or {}).get(job.id, job.manifest), names) for job in jobs},
+        pivot_values=PIVOT_VALUES, floor_pivot=FLOOR_PIVOT, placements_text=placements_to_text,
+        max_parts=MAX_PARTS, queue=queue, queue_url=lambda at=None: queue_url("gates.plan_gate", queue, at),
+    )
+
+
+@bp.get("/plan")
+def plan_gate() -> str:
+    return _plan_page()
+
+
+@bp.post("/plan/<uuid:job_id>")
+def decide_plan(job_id: UUID) -> Response | tuple[str, int]:
+    form = request.form
+    action = form.get("decision", "")
+    raw = plan_from_form(form)
+    try:
+        with services().engine.begin() as conn:
+            if action == "save":
+                gates().save_plan(conn, job_id, raw)
+            else:
+                gates().decide_plan(conn, job_id, PlanDecision(decision=action, reason=form.get("reason"), plan=raw))
+    except NotFound:
+        abort(404)
+    except PlanInvalid as exc:
+        return _plan_page({job_id: raw}, {job_id: exc.errors}), 422  # nothing typed is lost
+    except Refused as exc:
+        flash(str(exc), "error")
+        return _back("gates.plan_gate", "here")
+    flash("plan saved" if action == "save" else f"{action}: recorded", "ok")
+    return _back("gates.plan_gate", "here" if action == "save" else "next")
 
 
 # --- asset gate -------------------------------------------------------------------

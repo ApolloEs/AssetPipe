@@ -1,8 +1,9 @@
-"""The two gates, concept review and asset review, as one service for every decider.
+"""The gates, concept, plan and asset review, as one service for every decider.
 
 The web app (a reviewer's form) and the judge (decision 0012) both call it, so a
 judge's decision is checked, recorded and applied exactly like yours. Only
-decided_by differs: "user", or "judge:<version>".
+decided_by differs: "user", or "judge:<version>". A kit is always a person's
+call: the mode at the concept gate, and its parts at the plan gate.
 
 Every decision runs in the caller's transaction: lock the job (or part), check
 it is still waiting for this decision, record the decision with what was shown,
@@ -26,8 +27,9 @@ from uuid import UUID
 
 from sqlalchemy import Connection, Row, text
 
-from assetpipe.contract.profile import FRONTS, ProfileError, load_profile
+from assetpipe.contract.profile import FRONTS, ProfileError, list_profiles, load_profile
 from assetpipe.generation import TRELLIS_PIPELINE_TYPES
+from assetpipe.kits.plan import KitPlan, parse_plan
 from assetpipe.providers.base import Provider
 from assetpipe.queue.tasks import NewTask, enqueue
 from assetpipe.uploads import upload_candidate
@@ -37,6 +39,7 @@ USER = "user"
 # the asset gate's back (to the concept gate): gate_decisions keeps its four values
 CONCEPT_DECISIONS = ("accept", "regenerate", "edit", "kill")
 ASSET_DECISIONS = ("accept", "regenerate", "back", "reject")
+PLAN_DECISIONS = ("accept", "regenerate", "kill")
 MAX_PROMPT = 2000
 MAX_INSTRUCTION = 500
 PIPELINE_TYPES = TRELLIS_PIPELINE_TYPES  # what the asset gate offers a regenerate
@@ -87,6 +90,14 @@ class NotFound(Exception):
     """No such job or part."""
 
 
+class PlanInvalid(Refused):
+    """A kit plan with problems: the gate shows each one, and the table as typed."""
+
+    def __init__(self, errors: list[str]) -> None:
+        super().__init__("; ".join(errors))
+        self.errors = errors
+
+
 @dataclass(frozen=True)
 class ConceptDecision:
     decision: str  # one of CONCEPT_DECISIONS
@@ -96,6 +107,13 @@ class ConceptDecision:
     profile: str | None = None  # accept
     prompt: str = ""  # regenerate, edit: the amended prompt; empty keeps it
     instruction: str = ""  # edit: what to change
+
+
+@dataclass(frozen=True)
+class PlanDecision:
+    decision: str  # one of PLAN_DECISIONS
+    reason: str | None = None  # required except on accept
+    plan: Any = None  # accept: the table as edited
 
 
 @dataclass(frozen=True)
@@ -241,19 +259,24 @@ class Gates:
         chosen = _chosen_image(job, d.chosen)
         if d.mode not in ("single", "kit"):
             raise Refused("confirm the mode: single or kit")
-        if d.mode == "kit":
-            raise Refused("kit mode is not available yet")
-        if not d.profile:
+        if d.mode == "kit" and decided_by != USER:
+            raise Refused("a person confirms a kit")
+        # A kit's parts each get a profile at the plan gate: here it is only their default
+        if d.mode == "single" and not d.profile:
             raise Refused("confirm the profile")
-        try:
-            load_profile(d.profile, self.profiles_dir)
-        except ProfileError:
-            raise Refused(f"unknown profile {d.profile!r}") from None
+        if d.profile:
+            try:
+                load_profile(d.profile, self.profiles_dir)
+            except ProfileError:
+                raise Refused(f"unknown profile {d.profile!r}") from None
 
         decision_id = _record(
             conn, job_id=job_id, gate="concept", decision="accept", reason=reason, decided_by=decided_by,
             confirmed_mode=d.mode, subject=_concept_subject(job, chosen=chosen, chosen_profile=d.profile),
         )
+        if d.mode == "kit":
+            self._start_planning(conn, job_id, chosen, d.profile)
+            return decision_id
         conn.execute(
             text(
                 """
@@ -346,6 +369,79 @@ class Gates:
                      "edit": {"from": source, "instruction": instruction}},
         )
         new_round(conn, job_id, job.prompt, prompt, edit=True)
+        return decision_id
+
+    # --- plan gate ----------------------------------------------------------------
+
+    def _start_planning(self, conn: Connection, job_id: UUID, anchor: str, profile: str | None) -> None:
+        """The accepted image becomes the kit's style anchor, and the planner drafts its parts.
+
+        A part left by Back to the concept gate was meshless and is replaced by
+        the plan's parts, so it stops here.
+        """
+        conn.execute(
+            text("UPDATE part_jobs SET status = 'REJECTED' WHERE job_id = :id AND status = 'GENERATING'"),
+            {"id": job_id},
+        )
+        conn.execute(
+            text(
+                """
+                UPDATE jobs SET status = 'PLANNING', confirmed_mode = 'kit',
+                                profile = COALESCE(:profile, profile), selected_concept_path = :anchor
+                WHERE id = :id
+                """
+            ),
+            {"profile": profile, "anchor": anchor, "id": job_id},
+        )
+        enqueue(conn, NewTask("kit_plan", job_id))
+
+    def _lock_plan_job(self, conn: Connection, job_id: UUID) -> Row:
+        job = conn.execute(
+            text(
+                """
+                SELECT j.status, m.manifest FROM jobs j LEFT JOIN kit_manifests m ON m.job_id = j.id
+                WHERE j.id = :id FOR UPDATE OF j
+                """
+            ),
+            {"id": job_id},
+        ).one_or_none()
+        if job is None:
+            raise NotFound(f"no job {job_id}")
+        if job.status != "PLAN_REVIEW":
+            raise Refused("this plan was already decided")
+        return job
+
+    def _checked_plan(self, raw: Any) -> KitPlan:
+        plan, errors = parse_plan(raw, [p.name for p in list_profiles(self.profiles_dir)])
+        if plan is None:
+            raise PlanInvalid(errors)
+        return plan
+
+    def save_plan(self, conn: Connection, job_id: UUID, raw: Any) -> None:
+        """Keep an edited plan without deciding: only a valid one replaces the draft."""
+        self._lock_plan_job(conn, job_id)
+        conn.execute(
+            text("UPDATE kit_manifests SET manifest = CAST(:manifest AS jsonb) WHERE job_id = :id"),
+            {"manifest": json.dumps(self._checked_plan(raw).to_json()), "id": job_id},
+        )
+
+    def decide_plan(self, conn: Connection, job_id: UUID, d: PlanDecision, *, decided_by: str = USER) -> UUID:
+        """Apply a plan decision. Returns the decision's id. A person decides here, always."""
+        if d.decision not in PLAN_DECISIONS:
+            raise Refused("unknown decision")
+        reason = _clean_reason(d.decision, d.reason)
+        job = self._lock_plan_job(conn, job_id)
+        if d.decision == "accept":
+            self._checked_plan(d.plan)
+            raise Refused("the plan is valid, and saved if you pressed Save: generating parts comes with the next chunk")
+        # What was on the gate when it was sent back or stopped: a new draft replaces it
+        decision_id = _record(conn, job_id=job_id, gate="plan", decision=d.decision, reason=reason,
+                              decided_by=decided_by, subject={"plan": job.manifest})
+        if d.decision == "regenerate":
+            conn.execute(text("UPDATE jobs SET status = 'PLANNING' WHERE id = :id"), {"id": job_id})
+            enqueue(conn, NewTask("kit_plan", job_id))
+        else:
+            conn.execute(text("UPDATE jobs SET status = 'KILLED' WHERE id = :id"), {"id": job_id})
         return decision_id
 
     # --- asset gate ---------------------------------------------------------------

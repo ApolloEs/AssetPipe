@@ -14,7 +14,7 @@
 #                when the call is made, so a later change never rewrites it.
 #                A model without one is recorded as unpriced, never guessed.
 #
-# roles: classifier, concept_judge and asset_judge. A role's version (model key,
+# roles: classifier, concept_judge, asset_judge and kit_planner. A role's version (model key,
 # model id, prompt file and a hash of the prompt's text) is stored with every
 # answer, so editing a prompt starts a new agreement record by itself.
 #   auto_threshold  the confidence a judge needs to decide alone in auto mode
@@ -75,3 +75,8 @@ roles:
     prompt: prompts/asset_judge.md
     auto_threshold: 0.8
     auto: false
+  # Drafts a kit's parts for the plan gate, where a person always decides.
+  # Thinking on: splitting an object is harder than judging one.
+  kit_planner:
+    model: haiku-think
+    prompt: prompts/kit_planner.md

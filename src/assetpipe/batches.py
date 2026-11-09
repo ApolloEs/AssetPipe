@@ -353,7 +353,7 @@ def job_state(status: str, parts: Sequence[str]) -> str:
         return DONE if "CATALOGED" in parts else STOPPED
     if status in ("KILLED", "FAILED"):
         return STOPPED
-    if status == "CONCEPT_REVIEW" or "ASSET_REVIEW" in parts:
+    if status in ("CONCEPT_REVIEW", "PLAN_REVIEW", "KIT_REVIEW") or "ASSET_REVIEW" in parts:
         return AT_GATE
     return RUNNING
 

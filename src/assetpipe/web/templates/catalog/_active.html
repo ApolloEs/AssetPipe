@@ -16,6 +16,7 @@
         <td>{{ badge(j.status) }}{% for p in j.parts %} {{ badge(p) }}{% endfor %}</td>
         <td>{% if j.stage %}{{ j.stage }} <span class="muted">({{ j.task_status }})</span>
             {% elif j.status == 'CONCEPT_REVIEW' %}at the concept gate
+            {% elif j.status == 'PLAN_REVIEW' %}at the plan gate
             {% elif 'ASSET_REVIEW' in j.parts %}at the asset gate
             {% else %}<span class="muted">–</span>{% endif %}</td>
         <td>{% if j.on_gpu %}<span class="badge badge-attention">running</span>

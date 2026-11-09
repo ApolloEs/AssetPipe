@@ -121,7 +121,7 @@ def test_concept_page_shows_candidates_and_never_preselects_unasked(
         assert f"/files/{candidate['path']}" in page
     assert "checked" not in page  # nothing requested, nothing suggested: nothing pre-selected
     assert "Suggestion pending" in page
-    assert 'value="kit" disabled' in page
+    assert 'name="mode" value="kit"' in page
     assert 'name="profile" value="foliage"' in page and 'name="profile" value="prop"' in page
 
 
@@ -214,7 +214,6 @@ def test_a_second_submit_is_refused_and_changes_nothing(
         ({"chosen": "first", "mode": "single"}, "choose one of the candidate images"),
         ({"mode": "single"}, "choose one of the candidate images"),
         ({"chosen": "0"}, "confirm the mode"),
-        ({"chosen": "0", "mode": "kit"}, "kit mode is not available yet"),
         ({"chosen": "0", "mode": "single"}, "confirm the profile"),
         ({"chosen": "0", "mode": "single", "profile": "hero"}, "unknown profile &#39;hero&#39;"),
         ({"chosen": "0", "mode": "single", "profile": "../x"}, "unknown profile"),

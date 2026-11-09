@@ -32,6 +32,7 @@ from sqlalchemy.exc import OperationalError
 
 from assetpipe.classifier import build_classifier
 from assetpipe.judge import build_judge
+from assetpipe.kits import build_planner
 from assetpipe.llm.config import JUDGE_ROLES
 from assetpipe.config import ConfigError, get_settings
 from assetpipe.db.engine import get_engine
@@ -143,7 +144,10 @@ def main() -> int:
     for role, judge in judges.items():
         log.info("%s: %s", role, judge.version if judge else "no key: gates wait for a person")
 
-    stages, route = route_for(settings.worker_role, build_stages(providers, classifier, judges), providers)
+    planner = build_planner(settings)
+    log.info("kit_planner: %s", planner.version if planner else "no key: the plan gate opens with one row")
+
+    stages, route = route_for(settings.worker_role, build_stages(providers, classifier, judges, planner), providers)
     log.info("worker %s (%s) handles: %s", settings.worker_id, settings.worker_role, ", ".join(stages))
 
     stop = threading.Event()

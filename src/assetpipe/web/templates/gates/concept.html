@@ -101,11 +101,13 @@
       <legend>Mode</legend>
       <label><input type="radio" name="mode" value="single"
              {% if mode_pick == 'single' %}checked{% endif %}> Single</label>
-      <label class="unavailable"><input type="radio" name="mode" value="kit" disabled> Kit (not available yet)</label>
+      <label><input type="radio" name="mode" value="kit"
+             {% if mode_pick == 'kit' %}checked{% endif %}> Kit
+        <span class="hint">the chosen image becomes the style anchor; next you edit the list of parts</span></label>
     </fieldset>
 
     <fieldset class="profiles">
-      <legend>Profile</legend>
+      <legend>Profile <span class="hint">for a kit, optional: each part gets its own at the plan gate</span></legend>
       {% for profile in profiles %}
       <label class="profile-choice">
         <input type="radio" name="profile" value="{{ profile.name }}"

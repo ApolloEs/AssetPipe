@@ -219,3 +219,17 @@ details.look-closer summary { cursor: pointer; color: var(--muted); }
 .review-help p { margin: 6px 0 0; }
 kbd { font-family: var(--mono); font-size: 0.8em; padding: 0 5px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; background: var(--bg); }
 a.tile[aria-disabled="true"] { pointer-events: none; opacity: .6; }
+
+/* The plan gate */
+.plan-anchor { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; margin-bottom: 12px; }
+.plan-anchor figure { margin: 0; }
+.plan-anchor img { display: block; width: 160px; height: 160px; object-fit: contain; border: 1px solid var(--line); border-radius: 6px; }
+.plan-kit-fields { display: grid; gap: 10px; flex: 1 1 280px; }
+.plan-table td { vertical-align: top; }
+.plan-table input, .plan-table textarea, .plan-table select { width: 100%; min-width: 0; box-sizing: border-box; }
+.plan-table td:first-child { min-width: 110px; }
+.plan-wide { min-width: 240px; }
+.plan-table td:last-child { min-width: 130px; }
+.plan-number { max-width: 80px; }
+.plan-pivot, .plan-box { display: grid; gap: 2px; min-width: 84px; }
+.plan-warnings { margin: 8px 0; padding: 8px 8px 8px 28px; border: 1px dashed var(--line); border-radius: 6px; color: var(--muted); }

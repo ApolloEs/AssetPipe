@@ -30,7 +30,8 @@ from assetpipe.web.gpu import manager_state
 
 bp = Blueprint("dashboard", __name__)
 
-JOB_STATUSES = ("QUEUED", "CONCEPT_REVIEW", "IN_PROGRESS", "DONE", "KILLED", "FAILED")
+JOB_STATUSES = ("QUEUED", "CONCEPT_REVIEW", "PLANNING", "PLAN_REVIEW", "IN_PROGRESS", "KIT_REVIEW",
+                "DONE", "KILLED", "FAILED")
 STAGES = ("concept", "views", "mesh", "normalize", "validate", "optimize", "catalog")
 RECENT_JOBS = 50
 RECENT_DEAD = 20

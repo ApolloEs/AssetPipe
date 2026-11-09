@@ -78,9 +78,10 @@ def mark_owners_failed(conn: Connection, dead: Sequence[DeadTask]) -> None:
             )
             continue
         if task.part_job_id is None:
-            # The concept stage runs at job level, only for a QUEUED job.
+            # The job-level stages that move it on: concept for a QUEUED job,
+            # kit_plan for a PLANNING one.
             conn.execute(
-                text("UPDATE jobs SET status = 'FAILED' WHERE id = :id AND status = 'QUEUED'"),
+                text("UPDATE jobs SET status = 'FAILED' WHERE id = :id AND status IN ('QUEUED', 'PLANNING')"),
                 {"id": task.job_id},
             )
             continue

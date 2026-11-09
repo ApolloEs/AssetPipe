@@ -41,7 +41,7 @@ SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required
 
 
 def models_yaml(tmp_path: Path, models: str = "", roles: str = "") -> str:
-    for name in ("classifier", "concept_judge", "asset_judge"):
+    for name in ("classifier", "concept_judge", "asset_judge", "kit_planner"):
         (tmp_path / f"{name}.md").write_text(f"the {name} prompt", encoding="utf-8")
     return f"""
 models:
@@ -54,6 +54,7 @@ roles:
   classifier: {{model: m, prompt: classifier.md}}
   concept_judge: {{model: m, prompt: concept_judge.md}}
   asset_judge: {{model: m, prompt: asset_judge.md{roles}}}
+  kit_planner: {{model: m, prompt: kit_planner.md}}
 """
 
 

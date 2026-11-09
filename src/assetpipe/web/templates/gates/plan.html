@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% from "gates/_queue.html" import queue_bar, back_fields %}
+{% block title %}Plan gate{% endblock %}
+
+{% block content %}
+<h1>Plan gate</h1>
+<p class="lead">The parts this kit splits into, drafted by the planner. Change anything before generation starts:
+  each part is drawn, meshed and reviewed on its own, in the style of the approved image.</p>
+{{ queue_bar(queue, queue_url, 'gates.plan_gate', []) }}
+
+{% macro row(i, part) %}
+<tr>
+  <td><input type="text" name="part-{{ i }}-name" maxlength="60" value="{{ part.name or '' }}" aria-label="Part {{ i + 1 }} name"></td>
+  <td class="plan-wide"><textarea name="part-{{ i }}-prompt" rows="2" maxlength="500" aria-label="Part {{ i + 1 }} prompt">{{ part.prompt or '' }}</textarea></td>
+  <td><input class="plan-number" type="text" inputmode="decimal" name="part-{{ i }}-size" value="{{ part.size_m if part.size_m is not none else '' }}" aria-label="Part {{ i + 1 }} longest side in metres"></td>
+  <td>
+    <select name="part-{{ i }}-profile" aria-label="Part {{ i + 1 }} profile">
+      <option value=""></option>
+      {% for p in profiles %}<option value="{{ p.name }}" {% if p.name == part.profile %}selected{% endif %}>{{ p.name }}</option>{% endfor %}
+    </select>
+  </td>
+  <td><input class="plan-number" type="text" inputmode="numeric" name="part-{{ i }}-count" value="{{ part.count if part.count is not none else 1 }}" aria-label="Part {{ i + 1 }} count"></td>
+  <td class="plan-pivot">
+    {% for axis in ("x", "y", "z") %}
+    {% set chosen = (part.pivot or floor_pivot)[axis] %}
+    <select name="part-{{ i }}-pivot-{{ axis }}" aria-label="Part {{ i + 1 }} pivot {{ axis }}">
+      {% for value in pivot_values %}<option value="{{ value }}" {% if value == chosen %}selected{% endif %}>{{ axis }} {{ value }}</option>{% endfor %}
+    </select>
+    {% endfor %}
+  </td>
+  <td class="plan-box">
+    {% for side in ("width", "height", "depth") %}
+    <input class="plan-number" type="text" inputmode="decimal" name="part-{{ i }}-{{ side }}" placeholder="{{ side }}"
+           value="{{ part.box_m[side] if part.box_m and part.box_m[side] is not none else '' }}" aria-label="Part {{ i + 1 }} box {{ side }} in metres">
+    {% endfor %}
+  </td>
+  <td><input type="text" name="part-{{ i }}-placements" value="{{ placements_text(part.placements) }}" placeholder="x y z; x y z" aria-label="Part {{ i + 1 }} placements"></td>
+</tr>
+{% endmacro %}
+
+{% for job in jobs %}
+{% set plan = drafts.get(job.id, job.manifest) %}
+{% set spare = [3, max_parts - (plan.parts | length)] | min %}
+<article class="card">
+  <header class="card-head">
+    <h2>{{ job.prompt }}</h2>
+    <p class="meta">
+      <span>{{ job.declared_size_meters }} m as a whole</span>
+      <span class="mono">{{ job.id }}</span>
+    </p>
+    {% if job.plan_error %}
+    <p class="history"><strong>No draft: start from this row.</strong> The planner could not help: {{ job.plan_error }}</p>
+    {% elif job.planner_version %}
+    <p class="history">Drafted by <span class="mono">{{ job.planner_version }}</span></p>
+    {% endif %}
+  </header>
+
+  {% if problems.get(job.id) %}
+  <ul class="flash flash-error">
+    {% for problem in problems[job.id] %}<li>{{ problem }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if warnings[job.id] %}
+  <ul class="plan-warnings">
+    {% for warning in warnings[job.id] %}<li>{{ warning }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+
+  <form method="post" action="{{ url_for('gates.decide_plan', job_id=job.id) }}">
+    {{ back_fields(queue, queue_url, job.id) }}
+    <div class="plan-anchor">
+      <figure>
+        <img src="{{ url_for('files', stored=job.selected_concept_path) }}" alt="The approved image: every part is drawn in its style">
+        <figcaption class="hint">The style anchor</figcaption>
+      </figure>
+      <div class="plan-kit-fields">
+        <label class="field">Style <span class="hint">one phrase of materials and colours, added to every part's drawing</span>
+          <input type="text" name="style" maxlength="200" value="{{ plan.style or '' }}">
+        </label>
+        <label class="field">Grid size in metres <span class="hint">only for pieces that snap together, like a modular wall set; empty for anything else</span>
+          <input class="plan-number" type="text" inputmode="decimal" name="grid_m" value="{{ plan.grid_m if plan.grid_m is not none else '' }}">
+        </label>
+      </div>
+    </div>
+
+    <div class="table-scroll"><table class="plan-table">
+      <thead><tr>
+        <th>Name</th><th>Prompt <span class="hint">this part alone; say what to leave out</span></th>
+        <th>Size (m)</th><th>Profile</th><th>Count</th><th>Pivot</th>
+        <th>Box (m) <span class="hint">grid kits</span></th>
+        <th>Placements <span class="hint">optional; one per count, with an optional turn</span></th>
+      </tr></thead>
+      <tbody>
+        {% for part in plan.parts %}{{ row(loop.index0, part) }}{% endfor %}
+        {% for extra in range(spare) %}{{ row((plan.parts | length) + extra, {}) }}{% endfor %}
+      </tbody>
+    </table></div>
+    <p class="hint">Clear a row's name and prompt to remove it. Up to {{ max_parts }} parts; Save shows more empty rows.</p>
+
+    <label class="field">Reason <span class="hint">required for Plan again and Kill; recorded, not sent to the planner</span>
+      <textarea name="reason" rows="2"></textarea>
+    </label>
+    <div class="actions">
+      <button name="decision" value="accept" class="primary">Accept and generate parts</button>
+      <button name="decision" value="save">Save</button>
+      <button name="decision" value="regenerate">Plan again</button>
+      <button name="decision" value="kill" class="danger">Kill job</button>
+    </div>
+  </form>
+</article>
+{% else %}
+<p class="empty">No kits are waiting at the plan gate{% if queue.batch %} in this batch{% endif %}.</p>
+{% endfor %}
+{% endblock %}
