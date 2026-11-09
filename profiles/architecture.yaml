@@ -1,0 +1,26 @@
+# Contract profile: a piece of a building (wall section, doorway, floor tile,
+# pillar, stairs), made as a kit part that snaps to a grid with others. The kit
+# plan gives each piece its exact box and its origin, which replace the
+# placement rules below for a kit part (K1, K3); alone, it is placed like a prop.
+
+name: architecture
+description: Building piece on a grid (wall, doorway, floor tile, pillar), up to 10k triangles
+
+up_axis: "+Y"       # the glTF convention
+forward_axis: "+Z"  # the face shown in the concept faces +Z
+origin: base_center # alone; a kit part uses its plan's pivot
+
+max_triangles: 10000
+max_texture_size: 2048
+texture_size: 1024
+max_file_bytes: 8388608   # 8 MiB: a warning
+lods: [1.0, 0.5, 0.25]
+
+# Prompts that point here. A kit's planner chooses per part, so these mainly
+# steer the classifier toward kit mode's grid pieces.
+keywords: [wall, doorway, archway, pillar, column, stairs, staircase, floor, tile, roof,
+           battlement, rampart, fence, gate, window, beam]
+
+generation:
+  trellis2:
+    pipeline_type: "512"

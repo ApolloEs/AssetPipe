@@ -7,7 +7,14 @@ so the validate stage calls them separately.
 
 from __future__ import annotations
 
-from assetpipe.contract.clauses import budget, geometry, placement, scale, texturing
+from assetpipe.contract.clauses import (
+    budget,
+    geometry,
+    kit,
+    placement,
+    scale,
+    texturing,
+)
 
 MESH_CLAUSES = (
     *placement.CLAUSES,
@@ -15,4 +22,5 @@ MESH_CLAUSES = (
     *geometry.CLAUSES,
     *budget.CLAUSES,
     *texturing.CLAUSES,
+    *kit.CLAUSES,  # a kit part only: None for a single
 )

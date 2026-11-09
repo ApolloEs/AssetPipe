@@ -36,6 +36,19 @@ from assetpipe.worker.stage import Stage, StageContext
 log = logging.getLogger(__name__)
 
 
+def kit_expectation(kit_part: dict | None, fit: dict | None) -> dict:
+    """What a kit part's plan asks of it (K1-K3): its pivot, its box, how far it was stretched."""
+    if kit_part is None:
+        return {}
+    pivot = kit_part["pivot"]
+    box = kit_part.get("box_m")
+    return {
+        "pivot": (pivot["x"], pivot["y"], pivot["z"]),
+        "box": (box["width"], box["height"], box["depth"]) if box else None,
+        "stretch": (fit or {}).get("stretch_worst"),
+    }
+
+
 def make_validate_stage(providers: Mapping[str, Provider]) -> Stage:
     """Providers are needed only for their declared output licence (F1)."""
 
@@ -46,6 +59,7 @@ def make_validate_stage(providers: Mapping[str, Provider]) -> Stage:
                 text(
                     f"""
                     SELECT p.status, p.normalized_glb_path, p.normalized_lods, p.raw_up_axis, p.raw_front,
+                           p.kit_part, p.fit,
                            {FACTS}, j.confirmed_mode,
                            j.provider, j.provider_model_version, j.source_image,
                            -- a kit part's image is accepted at its own concept gate
@@ -75,6 +89,7 @@ def make_validate_stage(providers: Mapping[str, Provider]) -> Stage:
             raw_up_axis=row.raw_up_axis,
             raw_front=row.raw_front,
             mode=row.confirmed_mode or "single",
+            **kit_expectation(row.kit_part, row.fit),
         )
         results = check_mesh(asset, profile, expect)
         ctx.check()  # the mesh checks on a large asset take a few seconds

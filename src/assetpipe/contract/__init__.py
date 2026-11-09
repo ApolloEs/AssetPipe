@@ -5,7 +5,6 @@ Mechanical properties only; aesthetic judgement lives at the human gates.
 Never imports bpy (addendum 4): it runs in the project's own Python, and
 tests/unit/test_profile.py enforces that.
 
-Open, not checked yet: A3 forward axis (no reliable signal yet).
 """
 
 from __future__ import annotations
@@ -25,11 +24,16 @@ from assetpipe.contract.report import HARD, WARNING, ClauseResult
 # 5: A1 judges a grip origin; A1g (grip found, a warning) and A3 (front
 #    recorded, for profiles with a front) added (decision 0014).
 # 6: F1 requires a known licence for an asset made from your own image (decision 0015).
-CONTRACT_VERSION = "6"
+# 7: K1 (fits its grid box), K2 (stretch to fit) and K3 (origin at the planned
+#    pivot, instead of A1 and A1g) for a kit's parts (step 10).
+CONTRACT_VERSION = "7"
 
 # A level of the chain is not placed: it keeps LOD0's origin and scale, which
 # these judge on LOD0. D4 checks instead that each level stays where LOD0 is.
-LOD0_ONLY = frozenset({"a1_origin", "a1g_grip_found", "a3_front_recorded", "b1_declared_size"})
+LOD0_ONLY = frozenset({"a1_origin", "a1g_grip_found", "a3_front_recorded", "b1_declared_size",
+                       "k1_box_fit", "k2_stretch", "k3_planned_pivot"})
+# A kit part's origin is its plan's pivot (K3), not its profile's rule
+PROFILE_ORIGIN = frozenset({"a1_origin", "a1g_grip_found"})
 
 
 @dataclass(frozen=True)
@@ -40,6 +44,12 @@ class Expectation:
     raw_up_axis: str | None  # the axis normalize rotated from
     mode: str = "single"
     raw_front: str | None = None  # the preview view chosen as the front, turned to face forward
+    # A kit part (step 10): where its plan puts the origin (x, y, z, each min /
+    # mid / max), the box a grid part fills (width, height, depth, metres), and
+    # how far normalize stretched it to (beyond a uniform scale). None: a single.
+    pivot: tuple[str, str, str] | None = None
+    box: tuple[float, float, float] | None = None
+    stretch: float | None = None
 
 
 def check_mesh(
@@ -57,6 +67,8 @@ def check_mesh(
             continue
         if clause.__name__ == "c6_single_component" and expect.mode != "single":
             continue  # kit parts are allowed to be several pieces
+        if clause.__name__ in PROFILE_ORIGIN and expect.pivot is not None:
+            continue  # K3 judges a kit part's origin
         result = clause(asset, profile, expect)
         if result is None:
             continue  # the clause does not apply to this profile (A1g, A3)

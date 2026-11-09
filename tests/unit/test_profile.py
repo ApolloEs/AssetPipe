@@ -131,7 +131,7 @@ def test_the_committed_foliage_profile_relaxes_only_solid_clauses() -> None:
 
 def test_every_committed_profile_is_listed_and_valid() -> None:
     profiles = list_profiles(PROJECT_ROOT / "profiles")
-    assert [p.name for p in profiles] == ["character", "foliage", "handheld", "prop", "small_item", "vehicle"]
+    assert [p.name for p in profiles] == ["architecture", "character", "foliage", "handheld", "prop", "small_item", "vehicle"]
     assert all(p.description and p.fingerprint.startswith("sha256:") for p in profiles)
 
 

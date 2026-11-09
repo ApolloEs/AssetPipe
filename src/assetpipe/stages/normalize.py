@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 from sqlalchemy import Connection, text
@@ -24,6 +25,7 @@ from sqlalchemy import Connection, text
 from assetpipe.config import PROJECT_ROOT, Settings
 from assetpipe.contract.clauses.lods import MIN_LEVEL_TRIANGLES
 from assetpipe.contract.profile import load_profile
+from assetpipe.kits.density import kit_density, kit_texture_size
 from assetpipe.parts import PROFILE, SIZE
 from assetpipe.queue.tasks import NewTask, Outcome
 from assetpipe.stages.optimize import gltfpack_executable
@@ -34,6 +36,9 @@ log = logging.getLogger(__name__)
 BLENDER_SCRIPT = PROJECT_ROOT / "blender" / "normalize.py"
 # Fixtures take ~15 s; this only catches a Blender that has hung.
 BLENDER_TIMEOUT_SECONDS = 600.0
+# A grid part turned no more than this is squared to the axes before its box
+# fit: 1 degree cost the spike's door 6% of extra depth (decision 0016)
+SQUARE_UP_DEGREES = 5.0
 
 
 class NormalizeFailed(RuntimeError):
@@ -69,7 +74,7 @@ def normalize(ctx: StageContext) -> Outcome:
         part = conn.execute(
             text(
                 f"""
-                SELECT p.raw_mesh_path, p.raw_up_axis, p.raw_front, {SIZE} AS declared_size_meters,
+                SELECT p.raw_mesh_path, p.raw_up_axis, p.raw_front, p.kit_part, {SIZE} AS declared_size_meters,
                        {PROFILE} AS profile
                 FROM part_jobs p JOIN jobs j ON j.id = p.job_id
                 WHERE p.id = :id
@@ -77,6 +82,12 @@ def normalize(ctx: StageContext) -> Outcome:
             ),
             {"id": part_id},
         ).one()
+        # A kit's parts share one texture detail: every part still in it counts
+        siblings = conn.execute(
+            text("SELECT profile, declared_size_meters FROM part_jobs WHERE job_id = :job "
+                 "AND kit_part IS NOT NULL AND status NOT IN ('REJECTED', 'KILLED')"),
+            {"job": job_id},
+        ).all() if part.kit_part is not None else []
 
     if part.raw_up_axis is None:
         # Only a part accepted before migration 0003 can be here. Never guess:
@@ -84,6 +95,19 @@ def normalize(ctx: StageContext) -> Outcome:
         return Outcome(apply=lambda conn: _back_to_review(conn, part_id))
 
     profile = load_profile(part.profile, ctx.settings.profiles_dir)
+    kit = None
+    if part.kit_part is not None:
+        # A kit part: its plan's pivot, its grid box if any, and a texture
+        # sized to its share of the kit's one density (kits/density.py)
+        density = kit_density([(load_profile(row.profile, ctx.settings.profiles_dir), row.declared_size_meters)
+                               for row in siblings] or [(profile, part.declared_size_meters)])
+        profile = replace(profile, texture_size=kit_texture_size(profile, part.declared_size_meters, density))
+        box = part.kit_part.get("box_m")
+        kit = {
+            "pivot": part.kit_part["pivot"],
+            "box_m": [box["width"], box["height"], box["depth"]] if box else None,
+            "square_up_degrees": SQUARE_UP_DEGREES,
+        }
     blender = blender_executable(ctx.settings)
     outputs = {
         "output_glb": ctx.workdir / "normalized.glb",
@@ -109,6 +133,7 @@ def normalize(ctx: StageContext) -> Outcome:
                 # migration 0015) leaves it as generated
                 "front": part.raw_front,
                 "profile": profile.to_json(),
+                **({"kit": kit} if kit else {}),
             },
             indent=2,
         ),
@@ -154,11 +179,13 @@ def normalize(ctx: StageContext) -> Outcome:
                     normalized_glb_path = :glb,
                     normalized_fbx_path = :fbx,
                     normalized_tri_count = :triangles,
-                    normalized_lods = CAST(:levels AS jsonb)
+                    normalized_lods = CAST(:levels AS jsonb),
+                    fit = CAST(:fit AS jsonb)
                 WHERE id = :id AND status = 'PROCESSING'
                 """
             ),
-            {"glb": glb, "fbx": fbx, "triangles": triangles, "levels": json.dumps(levels), "id": part_id},
+            {"glb": glb, "fbx": fbx, "triangles": triangles, "levels": json.dumps(levels), "id": part_id,
+             "fit": json.dumps(result["fit"]) if "fit" in result else None},
         )
 
     # Validate checks the part is still PROCESSING before doing anything.

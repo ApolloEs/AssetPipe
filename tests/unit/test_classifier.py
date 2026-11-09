@@ -37,7 +37,7 @@ REQUEST = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
         ("Three tall Palm Trees", "single", "foliage"),  # case and plurals
         ("a few thorny bushes", "single", "foliage"),  # bushes -> bush
         ("a wooden crate with iron bands", "single", "prop"),
-        ("a modular kit of sci-fi wall panels", "kit", "prop"),  # nothing matched: prop
+        ("a modular kit of sci-fi wall panels", "kit", "architecture"),  # wall: a grid piece
         ("a car with opening doors", "kit", "vehicle"),
         ("a rusty pickup truck", "single", "vehicle"),
         ("a goblin warrior", "single", "character"),
@@ -126,7 +126,7 @@ def test_haiku_sends_the_prompt_and_constrains_the_reply() -> None:
     schema = call["output_config"]["format"]["schema"]
     assert schema["properties"]["mode"]["enum"] == ["single", "kit"]
     assert schema["properties"]["profile"]["enum"] == [
-        "character", "foliage", "handheld", "prop", "small_item", "vehicle"]
+        "architecture", "character", "foliage", "handheld", "prop", "small_item", "vehicle"]
 
 
 def test_the_system_prompt_lists_every_profile_and_the_single_bias() -> None:
@@ -140,7 +140,7 @@ def test_the_system_prompt_lists_every_profile_and_the_single_bias() -> None:
     ("bad", "message"),
     [
         (answer(mode="kitbash"), "unknown mode 'kitbash'"),
-        (answer(profile="architecture"), "unknown profile 'architecture'"),
+        (answer(profile="castle"), "unknown profile 'castle'"),
         (answer(reason=" "), "no reason"),
         (reply("```json\n{}\n```"), "not JSON"),  # constrained output never wraps in a fence
         (reply("I think it is a tree"), "not JSON"),

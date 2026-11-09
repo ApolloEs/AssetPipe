@@ -20,7 +20,12 @@ through job.json, written by stages/normalize.py:
                                            that side is turned to face the profile's forward
       "profile": {"up_axis": "+Y", "origin": "base_center", "max_triangles": 20000,
                   "lods": [1.0, 0.5, 0.25], ...},
-      "diagnose": true                     optional: topology after every operation, in result.json
+      "diagnose": true,                    optional: topology after every operation, in result.json
+      "kit": {                             optional: a kit part (step 10)
+        "pivot": {"x": "mid", "y": "min", "z": "mid"},   where its origin goes, on its box
+        "box_m": [3.0, 2.0, 0.25],         a grid part: the width, height and depth it fills
+        "square_up_degrees": 5             a grid part turned this little is squared to the axes
+      }
     }
 
 A fixed list of operations, in order. Each fixes one generator defect; none
@@ -569,6 +574,146 @@ def turn_front(obj: bpy.types.Object, front: str | None, up: Vector) -> Matrix:
     if front not in (None, *FRONT_TURNS):
         raise RuntimeError(f"unknown front {front!r}")
     matrix = Matrix.Rotation(math.radians(FRONT_TURNS.get(front or "front", 0.0)), 4, up)
+    obj.data.transform(matrix)
+    return matrix
+
+
+# --- a kit part (step 10) --------------------------------------------------------------
+# Blender axes for the glTF names a plan uses, with +Y up (every profile so far):
+# width is glTF X (Blender X), height glTF Y (Blender Z), depth glTF Z (Blender -Y).
+BOX_AXES = (0, 2, 1)  # the Blender axis of the box's width, height and depth
+SLIVER_AREA_SHARE = 0.01  # a loose piece under this share of the surface may be a sliver...
+SLIVER_REACH_SHARE = 0.02  # ...if dropping it shrinks the box this much on some side (F25)
+QUARTER_TURN_RATIO = 1.2  # a box clearly longer one way than the mesh: a quarter turn first
+
+
+def footprint_yaw(obj: bpy.types.Object) -> float:
+    """The turn about up (Blender Z), in degrees from -45 to 45, giving the smallest footprint."""
+    xy = np.array([(v.co.x, v.co.y) for v in obj.data.vertices])
+    best, best_area = 0.0, float("inf")
+    for tenth in range(-450, 450, 5):  # half a degree apart
+        angle = math.radians(tenth / 10)
+        c, s = math.cos(angle), math.sin(angle)
+        turned = xy @ np.array([[c, s], [-s, c]])
+        area = float(np.prod(turned.max(axis=0) - turned.min(axis=0)))
+        if area < best_area - 1e-12:
+            best, best_area = tenth / 10, area
+    return best
+
+
+def drop_box_slivers(obj: bpy.types.Object) -> int:
+    """F25 for a grid part: drop small loose pieces whose removal shrinks the box.
+
+    One stray strand stretches the bounding box, and a box fit would squash
+    the whole part to make room for it. A small piece inside the box (a door
+    handle) is kept: only one that reaches out is a sliver.
+    """
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.faces.ensure_lookup_table()
+    pieces, seen = [], set()
+    for face in bm.faces:
+        if face.index in seen:
+            continue
+        piece, stack = [], [face]
+        seen.add(face.index)
+        while stack:
+            f = stack.pop()
+            piece.append(f)
+            for edge in f.edges:
+                for other in edge.link_faces:
+                    if other.index not in seen:
+                        seen.add(other.index)
+                        stack.append(other)
+        pieces.append(piece)
+    if len(pieces) < 2:
+        bm.free()
+        return 0
+    total = sum(f.calc_area() for f in bm.faces) or 1.0
+    coords = np.array([v.co[:] for v in bm.verts])
+    low, high = coords.min(axis=0), coords.max(axis=0)
+    span = np.maximum(high - low, 1e-9)
+    doomed: dict[int, bmesh.types.BMFace] = {}
+    for piece in pieces:
+        if sum(f.calc_area() for f in piece) / total >= SLIVER_AREA_SHARE:
+            continue
+        mine = np.zeros(len(coords), dtype=bool)
+        mine[[v.index for f in piece for v in f.verts]] = True
+        rest = coords[~mine]
+        if not len(rest):
+            continue
+        shrink = np.maximum(rest.min(axis=0) - low, high - rest.max(axis=0)) / span
+        if shrink.max() > SLIVER_REACH_SHARE:
+            doomed.update({f.index: f for f in piece})
+    if doomed:
+        bmesh.ops.delete(bm, geom=list(doomed.values()), context="FACES")
+        bm.to_mesh(obj.data)
+    bm.free()
+    return len(doomed)
+
+
+def fit_to_box(obj: bpy.types.Object, box_m: list, square_up_degrees: float, report: dict) -> Matrix:
+    """A grid part fills its box exactly (K1). Returns the whole move, for the source to follow.
+
+    In order: squared to the axes when the mesh is turned only a little (a
+    larger turn is left: K2 then shows the cost); a quarter turn when the box
+    is clearly long the other way; slivers dropped; then each axis scaled to
+    its side. The stretch beyond a uniform scale is reported for K2.
+    """
+    up = Vector((0.0, 0.0, 1.0))
+    matrix = Matrix.Identity(4)
+    yaw = footprint_yaw(obj)
+    squared = bool(yaw) and abs(yaw) <= square_up_degrees
+    if squared:
+        turn = Matrix.Rotation(math.radians(yaw), 4, up)
+        obj.data.transform(turn)
+        matrix = turn @ matrix
+    report["yaw_found_degrees"] = yaw
+    report["squared_up"] = squared
+
+    width, depth = box_m[0], box_m[2]
+    low, high = bounds(obj)
+    extent = high - low
+    box_long = max(width, depth) / max(min(width, depth), 1e-9)
+    mesh_long = max(extent.x, extent.y) / max(min(extent.x, extent.y), 1e-9)
+    quarter = (box_long >= QUARTER_TURN_RATIO and mesh_long >= QUARTER_TURN_RATIO
+               and (width > depth) != (extent.x > extent.y))
+    if quarter:
+        turn = Matrix.Rotation(math.radians(90.0), 4, up)
+        obj.data.transform(turn)
+        matrix = turn @ matrix
+    report["quarter_turned"] = quarter
+
+    report["box_slivers_removed"] = drop_box_slivers(obj)
+    low, high = bounds(obj)
+    extent = high - low
+    blender_scale = [1.0, 1.0, 1.0]
+    scales = []
+    for side, axis in zip(box_m, BOX_AXES):
+        if extent[axis] <= 0:
+            raise RuntimeError("the mesh is flat along one side of its box")
+        scales.append(side / extent[axis])
+        blender_scale[axis] = side / extent[axis]
+    scale_matrix = Matrix.Diagonal((*blender_scale, 1.0))
+    obj.data.transform(scale_matrix)
+    uniform = math.prod(scales) ** (1 / 3)
+    stretch = [scale / uniform - 1 for scale in scales]
+    report["stretch"] = {side: round(v, 4) for side, v in zip(("width", "height", "depth"), stretch)}
+    report["stretch_worst"] = round(max(abs(v) for v in stretch), 4)
+    return scale_matrix @ matrix
+
+
+def place_pivot(obj: bpy.types.Object, pivot: dict) -> Matrix:
+    """The plan's pivot on the box lands on (0, 0, 0): x and y by name, z min is the back.
+
+    glTF's back (z min) is Blender's +Y side, since Blender Y is glTF -Z.
+    """
+    low, high = bounds(obj)
+    centre = (low + high) / 2
+    pick = {"min": low, "mid": centre, "max": high}
+    flipped = {"min": high, "mid": centre, "max": low}
+    anchor = Vector((pick[pivot["x"]].x, flipped[pivot["z"]].y, pick[pivot["y"]].z))
+    matrix = Matrix.Translation(-anchor)
     obj.data.transform(matrix)
     return matrix
 
@@ -1209,11 +1354,18 @@ def run(job: dict) -> dict:
     record("decimate")
     # Placement is decided on the asset; the source follows each move exactly.
     placement: dict = {}
+    kit = job.get("kit")
+    fit: dict = {}
+    if kit and profile["up_axis"] != "+Y":
+        raise RuntimeError("a kit part's box and pivot assume the profile's up is +Y")
+    box = kit.get("box_m") if kit else None
     for step in (
         lambda: orient(obj, job["up_axis"], profile["up_axis"]),
         lambda: turn_front(obj, job.get("front"), axis_vector(profile["up_axis"])),
-        lambda: scale_to_size(obj, size),
-        lambda: place_origin(obj, profile["origin"], axis_vector(profile["up_axis"]), placement),
+        (lambda: fit_to_box(obj, box, kit.get("square_up_degrees", 0), fit)) if box
+        else (lambda: scale_to_size(obj, size)),
+        (lambda: place_pivot(obj, kit["pivot"])) if kit
+        else (lambda: place_origin(obj, profile["origin"], axis_vector(profile["up_axis"]), placement)),
     ):
         source.data.transform(step())
     slivers_removed = final_cleanup(obj, size)
@@ -1268,6 +1420,7 @@ def run(job: dict) -> dict:
         # floor ended the chain early.
         "lods": [made for _, made in levels],
         "front": job.get("front"),
+        **({"fit": fit} if fit else {}),  # a grid part: how it was fitted to its box (K2)
         **placement,  # the grip band, for a grip origin
         **cleaned,
         **({"diagnosis": diagnosis} if job.get("diagnose") else {}),

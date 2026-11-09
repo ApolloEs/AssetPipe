@@ -193,3 +193,32 @@ def test_a_part_from_before_0003_goes_back_to_the_gate(
     assert part_row(engine, part_job_id).status == "ASSET_REVIEW"
     with engine.connect() as conn:
         assert conn.execute(text("SELECT count(*) FROM tasks WHERE stage = 'validate'")).scalar_one() == 0
+
+
+def test_a_grid_kit_part_is_fitted_to_its_box_and_says_how(
+    engine: Engine, blender_settings: Settings, job_id: UUID, part_job_id: UUID, task_id: UUID
+) -> None:
+    import json
+
+    from assetpipe.contract.asset import load_asset
+
+    kit_part = {"key": "cannon", "pivot": {"x": "min", "y": "min", "z": "min"},
+                "box_m": {"width": 1.5, "height": 1.0, "depth": 1.0}, "count": 1, "placements": []}
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE jobs SET confirmed_mode = 'kit' WHERE id = :id"), {"id": job_id})
+        conn.execute(
+            text("UPDATE part_jobs SET prompt = 'a cannon', declared_size_meters = 1.5, profile = 'prop', "
+                 "seed = 7, kit_part = CAST(:kit AS jsonb) WHERE id = :id"),
+            {"kit": json.dumps(kit_part), "id": part_job_id},
+        )
+    run(engine, blender_settings)
+
+    assert task_row(engine, task_id).status == "succeeded"
+    with engine.connect() as conn:
+        part = conn.execute(text("SELECT fit, normalized_glb_path FROM part_jobs WHERE id = :id"),
+                            {"id": part_job_id}).one()
+    assert set(part.fit) >= {"yaw_found_degrees", "squared_up", "quarter_turned", "box_slivers_removed",
+                             "stretch", "stretch_worst"}
+    low, high = load_asset(blender_settings.storage_dir / part.normalized_glb_path).bounds
+    assert abs(low).max() < 0.01  # the back left of its base, at the origin
+    assert abs(high - [1.5, 1.0, 1.0]).max() < 0.02  # exactly its box
